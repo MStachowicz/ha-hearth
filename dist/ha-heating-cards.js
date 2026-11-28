@@ -1,0 +1,1172 @@
+/*
+ * Heating Cards for Home Assistant
+ *
+ *   custom:heating-thermostat-card  A schedule-first thermostat dial. Dragging the
+ *                                   dial starts a temporary override (shown with a
+ *                                   countdown, -30 / +30 and "Back to schedule").
+ *   custom:heating-schedule-card    A timeline editor for a Schedule helper whose
+ *                                   blocks carry {temperature: ...} in their data.
+ *
+ * Plain JavaScript, no build step.
+ */
+
+const HC_VERSION = '0.1.0';
+
+const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
+const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+const SNAP = 15; // minutes
+const T_MIN = 5;
+const T_MAX = 25;
+
+const pad = (n) => String(n).padStart(2, '0');
+const hhmm = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
+const parseHM = (s) => {
+  const p = String(s).split(':').map(Number);
+  return p[0] * 60 + (p[1] || 0);
+};
+const dayIdx = (d) => (d.getDay() + 6) % 7; // Monday = 0
+const clock = (d) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+const esc = (s) =>
+  String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const deg = (t) => {
+  const r = Math.round(t * 2) / 2;
+  return Number.isInteger(r) ? `${r}°` : `${r.toFixed(1)}°`;
+};
+const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function navigate(path) {
+  history.pushState(null, '', path);
+  window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
+}
+
+/* ---------- schedule helper data (shared by both cards) ---------- */
+
+const store = { list: null, at: 0, promise: null };
+
+function fetchSchedules(hass, force = false) {
+  if (!force && store.list && Date.now() - store.at < 60000) return Promise.resolve(store.list);
+  if (store.promise) return store.promise;
+  store.promise = hass.callWS({ type: 'schedule/list' }).then(
+    (list) => {
+      store.list = list;
+      store.at = Date.now();
+      store.promise = null;
+      return list;
+    },
+    (err) => {
+      store.promise = null;
+      throw err;
+    }
+  );
+  return store.promise;
+}
+
+const idCache = {};
+async function scheduleItem(hass, entityId, force = false) {
+  if (!idCache[entityId]) {
+    try {
+      const reg = await hass.callWS({ type: 'config/entity_registry/get', entity_id: entityId });
+      idCache[entityId] = reg.unique_id;
+    } catch (e) {
+      idCache[entityId] = entityId.split('.')[1];
+    }
+  }
+  const list = await fetchSchedules(hass, force);
+  const item = list.find((i) => i.id === idCache[entityId]);
+  if (!item) throw new Error(`${entityId} is not a Schedule helper made in the UI`);
+  return item;
+}
+
+function toDays(item) {
+  return DAYS.map((d) =>
+    (item[d] || [])
+      .map((b) => {
+        let e = parseHM(b.to);
+        if (e === 0) e = 1440;
+        const t = Number(b.data && b.data.temperature);
+        return { s: parseHM(b.from), e, t: Number.isFinite(t) ? t : 20, data: b.data || {} };
+      })
+      .sort((a, b) => a.s - b.s)
+  );
+}
+
+function stateAt(days, date) {
+  const m = date.getHours() * 60 + date.getMinutes();
+  const b = days[dayIdx(date)].find((x) => x.s <= m && m < x.e);
+  return b ? { on: true, t: b.t } : { on: false };
+}
+
+function nextChange(days, now) {
+  const cur = stateAt(days, now);
+  for (let k = 0; k <= 7; k++) {
+    const d = (dayIdx(now) + k) % 7;
+    const pts = [...new Set(days[d].flatMap((b) => [b.s, b.e]))].sort((a, b) => a - b);
+    for (const m of pts) {
+      const at = new Date(now.getFullYear(), now.getMonth(), now.getDate() + k, 0, m);
+      if (at <= now) continue;
+      const st = stateAt(days, at);
+      if (st.on !== cur.on || (st.on && st.t !== cur.t)) return { at, state: st };
+    }
+  }
+  return null;
+}
+
+function when(at, now) {
+  const a = new Date(at.getFullYear(), at.getMonth(), at.getDate());
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((a - b) / 86400000);
+  if (diff === 0) return clock(at);
+  if (diff === 1) return `tomorrow ${clock(at)}`;
+  return `${SHORT[dayIdx(at)]} ${clock(at)}`;
+}
+
+/* ---------- shared look ---------- */
+
+const BASE_CSS = `
+  :host {
+    --hc-heat: var(--state-climate-heat-color, #ff8100);
+    --hc-amber: #f5b041;
+    --hc-on-heat: #1c1d20;
+    --hc-panel: var(--secondary-background-color, rgba(127,127,127,0.12));
+    --hc-track: color-mix(in srgb, var(--primary-text-color, #888) 14%, transparent);
+    --hc-line: var(--divider-color, rgba(127,127,127,0.25));
+    --hc-now: var(--primary-color, #03a9f4);
+    --hc-hum: #6fa8ff;
+  }
+  ha-card { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  button:disabled { cursor: default; opacity: 0.45; }
+  .muted { color: var(--secondary-text-color); }
+  svg.i { width: 16px; height: 16px; flex: none; }
+`;
+
+const ICON = {
+  flame: '<path d="M12 3c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-9z"/>',
+  hand: '<path d="M18 11V6a2 2 0 0 0-4 0v5M14 10V4a2 2 0 0 0-4 0v6M10 10.5V6a2 2 0 0 0-4 0v8a8 8 0 0 0 16 0v-3a2 2 0 0 0-4 0"/>',
+  therm: '<path d="M14 14.8V4a2 2 0 1 0-4 0v10.8a4 4 0 1 0 4 0z"/>',
+  drop: '<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
+  timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>',
+  chev: '<path d="M9 6l6 6-6 6"/>',
+  plus: '<path d="M12 5v14M5 12h14"/>',
+};
+const icon = (name, cls = 'i') =>
+  `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
+
+/* ======================================================================
+ * Thermostat card
+ * ==================================================================== */
+
+const CX = 150;
+const CY = 150;
+const R = 120;
+const A0 = 135;
+const SWEEP = 270;
+
+const pt = (a) => [CX + R * Math.cos((a * Math.PI) / 180), CY + R * Math.sin((a * Math.PI) / 180)];
+function arc(a0, a1) {
+  if (a1 - a0 < 0.01) return '';
+  const [x0, y0] = pt(a0);
+  const [x1, y1] = pt(a1);
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${R} ${R} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+class HeatingThermostatCard extends HTMLElement {
+  static getStubConfig() {
+    return { entity: '', schedule: '', override_timer: '' };
+  }
+
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error('Set "entity" to a climate entity');
+    this._cfg = { adjust_script: 'script.heating_override_adjust', ...config };
+    this._room =
+      config.room ||
+      String(config.override_timer || '')
+        .replace(/^timer\./, '')
+        .replace(/_heating_override$/, '');
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._pending = null;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    const c = this._cfg;
+    const ids = [c.entity, c.schedule, c.override_timer];
+    if (old && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
+    this._settlePending();
+    const sch = c.schedule && hass.states[c.schedule];
+    const stamp = sch && sch.last_updated;
+    if (c.schedule && (stamp !== this._schedStamp || !this._days)) {
+      this._schedStamp = stamp;
+      this._loadSchedule(!!old);
+    }
+    if (!this._dragging) this._render();
+  }
+
+  connectedCallback() {
+    this._tick = setInterval(() => {
+      if (this._overrideActive() && !this._dragging) this._render();
+    }, 15000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+  }
+
+  getCardSize() {
+    return 8;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  async _loadSchedule(force) {
+    try {
+      const item = await scheduleItem(this._hass, this._cfg.schedule, force);
+      this._days = toDays(item);
+    } catch (e) {
+      this._days = null; // non-admin users: fall back to the entity's attributes
+    }
+    if (!this._dragging) this._render();
+  }
+
+  /* geometry */
+  _geom() {
+    const a = this._stateObj().attributes;
+    const step = Number(a.target_temp_step) || 0.5;
+    const min = Math.max(this._cfg.min ?? 10, a.min_temp ?? T_MIN);
+    const max = Math.min(this._cfg.max ?? a.max_temp ?? T_MAX, a.max_temp ?? T_MAX);
+    const n = Math.round((max - min) / step) + 2; // index 0 = Off
+    return { step, min, max, n };
+  }
+  _temp(i) {
+    const g = this._geom();
+    return g.min + (i - 1) * g.step;
+  }
+  _idxOf(t) {
+    const g = this._geom();
+    return clamp(Math.round((t - g.min) / g.step) + 1, 1, g.n - 1);
+  }
+  _angle(f) {
+    return A0 + (SWEEP * f) / (this._geom().n - 1);
+  }
+  _actualIdx() {
+    const s = this._stateObj();
+    if (s.state !== 'heat') return 0;
+    return this._idxOf(Number(s.attributes.temperature));
+  }
+  _shownIdx() {
+    return this._pending ? this._pending.idx : this._actualIdx();
+  }
+
+  _stateObj() {
+    return this._hass.states[this._cfg.entity];
+  }
+  _timerObj() {
+    return this._cfg.override_timer && this._hass.states[this._cfg.override_timer];
+  }
+  _overrideActive() {
+    const t = this._timerObj();
+    return !!t && t.state === 'active';
+  }
+
+  _settlePending() {
+    const p = this._pending;
+    if (!p || !p.sentAt || !this._stateObj()) return;
+    if (this._actualIdx() === p.idx || Date.now() - p.sentAt > 45000) this._pending = null;
+  }
+
+  /* schedule text */
+  _schedNow() {
+    const now = new Date();
+    if (this._days) {
+      return { cur: stateAt(this._days, now), next: nextChange(this._days, now) };
+    }
+    const s = this._cfg.schedule && this._hass.states[this._cfg.schedule];
+    if (!s) return null;
+    const ne = s.attributes.next_event ? new Date(s.attributes.next_event) : null;
+    return {
+      cur: s.state === 'on' ? { on: true, t: Number(s.attributes.temperature) } : { on: false },
+      next: ne ? { at: ne, state: null } : null,
+    };
+  }
+
+  _statusLine(sn) {
+    if (!sn) return '';
+    const now = new Date();
+    const then = (st) => (!st ? '' : st.on ? `, then ${deg(st.t)}` : ', then off');
+    if (sn.cur.on) {
+      if (!sn.next) return `On schedule: <b>${deg(sn.cur.t)}</b>`;
+      return `On schedule: <b>${deg(sn.cur.t)} until ${when(sn.next.at, now)}</b>${then(sn.next.state)}`;
+    }
+    if (!sn.next) return 'No heating scheduled';
+    return `On schedule: off until <b>${when(sn.next.at, now)}</b>${then(sn.next.state)}`;
+  }
+
+  /* render */
+  _render() {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const s = this._stateObj();
+    const name = esc(this._cfg.name || (s && s.attributes.friendly_name || this._cfg.entity).replace(/ Thermostat$/, ''));
+    if (!s || s.state === 'unavailable' || s.state === 'unknown') {
+      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${THERMO_CSS}</style>
+        <ha-card><div class="head"><div class="name">${name}</div></div>
+        <div class="muted">Thermostat unavailable</div></ha-card>`;
+      return;
+    }
+    const a = s.attributes;
+    const ovr = this._overrideActive();
+    const timer = this._timerObj();
+    const sn = this._schedNow();
+    const g = this._geom();
+    const idx = this._shownIdx();
+    const heating = a.hvac_action === 'heating';
+
+    let chip;
+    if (ovr) chip = `<div class="chip amber">${icon('hand')}Manual</div>`;
+    else if (s.state === 'off') chip = `<div class="chip muted">Off</div>`;
+    else if (heating) chip = `<div class="chip heat">${icon('flame')}Heating</div>`;
+    else chip = `<div class="chip muted">Idle</div>`;
+
+    const cur = Number(a.current_temperature);
+    let curF = null;
+    if (Number.isFinite(cur)) {
+      curF = cur >= g.min ? 1 + (cur - g.min) / g.step : Math.max(0, 1 - (g.min - cur) / 5);
+      curF = clamp(curF, 0, g.n - 1);
+    }
+    const hum = Number(a.current_humidity);
+
+    let schedMarker = '';
+    if (ovr && sn) {
+      const si = sn.cur.on ? this._idxOf(sn.cur.t) : 0;
+      const [x, y] = pt(this._angle(si));
+      schedMarker = `<circle class="smark" cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="6"/>`;
+    }
+    const [cx, cy] = curF === null ? [0, 0] : pt(this._angle(curF));
+
+    let sub = '';
+    if (ovr && sn) sub = `<div class="sub">Schedule: ${sn.cur.on ? deg(sn.cur.t) : 'off'}</div>`;
+
+    let lower = '';
+    if (ovr) {
+      const fin = new Date(timer.attributes.finishes_at);
+      const rem = Math.max(0, fin - Date.now());
+      const dur = String(timer.attributes.duration || '2:00:00').split(':').map(Number);
+      const durMs = ((dur[0] || 0) * 3600 + (dur[1] || 0) * 60 + (dur[2] || 0)) * 1000 || 7200000;
+      const mins = Math.ceil(rem / 60000);
+      const left = `${Math.floor(mins / 60)}:${pad(mins % 60)}`;
+      let back = '';
+      if (this._days) {
+        const st = stateAt(this._days, fin);
+        back = st.on ? ` (${deg(st.t)})` : ' (off)';
+      }
+      lower = `
+        <div class="ovr">
+          <div class="ovr-row"><div class="ovr-lbl">${icon('timer')}Back to schedule in</div><div class="ovr-left">${left}</div></div>
+          <div class="bar"><div style="width:${clamp((rem / durMs) * 100, 0, 100).toFixed(1)}%"></div></div>
+          <div class="ovr-txt">At ${clock(fin)} the room returns to its schedule${back}.</div>
+          <div class="ovr-btns">
+            <button class="ob" data-act="minus30">−30 min</button>
+            <button class="ob" data-act="plus30">+30 min</button>
+            <button class="ob main" data-act="end">Back to schedule</button>
+          </div>
+        </div>`;
+    } else {
+      lower = `<div class="status">${this._statusLine(sn)}</div>`;
+    }
+
+    const strip = this._strip(ovr ? new Date(timer.attributes.finishes_at) : null);
+
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${THERMO_CSS}</style>
+      <ha-card class="${ovr ? 'override' : ''}">
+        <div class="head"><div class="name">${name}</div>${chip}</div>
+        <div class="dial">
+          <svg viewBox="0 0 300 300" role="slider" aria-label="Target temperature" tabindex="0">
+            <path class="track" d="${arc(A0, A0 + SWEEP)}"/>
+            <path class="fill" d=""/>
+            ${schedMarker}
+            ${curF === null ? '' : `<circle class="cur" cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="4.5"/>`}
+            <circle class="handle" r="15" cx="0" cy="0"/>
+          </svg>
+          <div class="center">
+            <div class="lbl"></div>
+            <div class="val"></div>
+            ${sub}
+            <div class="meta">
+              ${Number.isFinite(cur) ? `<span>${icon('therm')}${cur.toFixed(1)} °C</span>` : ''}
+              ${Number.isFinite(hum) ? `<span class="hum">${icon('drop')}${Math.round(hum)}%</span>` : ''}
+            </div>
+          </div>
+          <button class="pm minus" aria-label="Cooler">−</button>
+          <button class="pm plus" aria-label="Warmer">+</button>
+        </div>
+        ${lower}
+        ${strip}
+      </ha-card>`;
+    this._updateDial(idx);
+    this._wire();
+  }
+
+  _strip(overrideEnd) {
+    let blocks = [];
+    if (this._days) blocks = this._days[dayIdx(new Date())];
+    else return '';
+    const now = new Date();
+    const nowM = now.getHours() * 60 + now.getMinutes();
+    const pc = (m) => ((m / 1440) * 100).toFixed(2);
+    const segs = blocks
+      .map((b) => `<div class="seg" style="left:${pc(b.s)}%;width:${pc(b.e - b.s)}%"></div>`)
+      .join('');
+    const labels = blocks
+      .filter((b) => b.e - b.s >= 50)
+      .map((b) => `<span style="left:${pc(b.s)}%;width:${pc(b.e - b.s)}%">${deg(b.t)}</span>`)
+      .join('');
+    let ov = '';
+    if (overrideEnd) {
+      const endM =
+        overrideEnd.toDateString() === now.toDateString() ? overrideEnd.getHours() * 60 + overrideEnd.getMinutes() : 1440;
+      if (endM > nowM) ov = `<div class="seg ovseg" style="left:${pc(nowM)}%;width:${pc(endM - nowM)}%"></div>`;
+    }
+    const link = this._cfg.schedule_path;
+    return `
+      <div class="strip ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''}>
+        <div class="strip-head"><span class="muted">Today</span>${link ? `<span class="go">Schedule${icon('chev')}</span>` : ''}</div>
+        <div class="lbls">${labels}</div>
+        <div class="bar2">${segs}${ov}<div class="nowm" style="left:${pc(nowM)}%"></div></div>
+        <div class="ticks"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
+      </div>`;
+  }
+
+  _updateDial(idx) {
+    const root = this.shadowRoot;
+    const g = this._geom();
+    const ovr = this._overrideActive();
+    const a = this._angle(idx);
+    root.querySelector('.fill').setAttribute('d', idx === 0 ? '' : arc(A0, a));
+    const [x, y] = pt(a);
+    const h = root.querySelector('.handle');
+    h.setAttribute('cx', x.toFixed(2));
+    h.setAttribute('cy', y.toFixed(2));
+    h.classList.toggle('off', idx === 0);
+    const lbl = root.querySelector('.lbl');
+    const val = root.querySelector('.val');
+    if (idx === 0) {
+      lbl.textContent = ovr ? 'Manual' : 'Heating';
+      val.innerHTML = '<span class="offtxt">Off</span>';
+    } else {
+      lbl.textContent = ovr ? 'Manual' : 'Target';
+      const t = this._temp(idx);
+      const whole = Math.trunc(t);
+      const dec = Math.round((t - whole) * 10);
+      val.innerHTML = `<span class="big">${whole}</span><span class="dec">.${dec}°</span>`;
+    }
+    lbl.classList.toggle('amber', ovr);
+    root.querySelector('.minus').disabled = idx === 0;
+    root.querySelector('.plus').disabled = idx === g.n - 1;
+    root.querySelector('svg').setAttribute('aria-valuetext', idx === 0 ? 'Off' : deg(this._temp(idx)));
+  }
+
+  _wire() {
+    const root = this.shadowRoot;
+    const svg = root.querySelector('svg');
+    svg.addEventListener('pointerdown', (e) => this._down(e, svg));
+    svg.addEventListener('pointermove', (e) => this._move(e, svg));
+    svg.addEventListener('pointerup', () => this._up());
+    svg.addEventListener('pointercancel', () => this._up());
+    svg.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowUp' || e.key === 'ArrowRight') this._nudge(1), e.preventDefault();
+      if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') this._nudge(-1), e.preventDefault();
+    });
+    root.querySelector('.minus').addEventListener('click', () => this._nudge(-1));
+    root.querySelector('.plus').addEventListener('click', () => this._nudge(1));
+    root.querySelectorAll('.ob').forEach((b) => b.addEventListener('click', () => this._overrideAct(b.dataset.act)));
+    const strip = root.querySelector('.strip.link');
+    if (strip) {
+      strip.addEventListener('click', () => navigate(this._cfg.schedule_path));
+      strip.addEventListener('keydown', (e) => e.key === 'Enter' && navigate(this._cfg.schedule_path));
+    }
+  }
+
+  _svgPoint(e, svg) {
+    const r = svg.getBoundingClientRect();
+    return { x: ((e.clientX - r.left) / r.width) * 300, y: ((e.clientY - r.top) / r.height) * 300 };
+  }
+
+  _down(e, svg) {
+    const p = this._svgPoint(e, svg);
+    const d = Math.hypot(p.x - CX, p.y - CY);
+    if (d < 82 || d > 165) return;
+    e.preventDefault();
+    this._dragging = true;
+    clearTimeout(this._sendT);
+    svg.setPointerCapture(e.pointerId);
+    this._dragTo(p);
+  }
+
+  _move(e, svg) {
+    if (!this._dragging) return;
+    this._dragTo(this._svgPoint(e, svg));
+  }
+
+  _up() {
+    if (!this._dragging) return;
+    this._dragging = false;
+    this._queueSend(700);
+  }
+
+  _dragTo(p) {
+    const g = this._geom();
+    let a = (Math.atan2(p.y - CY, p.x - CX) * 180) / Math.PI;
+    if (a < 0) a += 360;
+    let rel = (a - A0 + 360) % 360;
+    const prev = this._shownIdx();
+    if (rel > SWEEP) rel = prev > (g.n - 1) / 2 ? SWEEP : 0;
+    const idx = Math.round((rel / SWEEP) * (g.n - 1));
+    if (idx !== prev) {
+      this._pending = { idx, sentAt: null };
+      this._updateDial(idx);
+      if (navigator.vibrate) navigator.vibrate(4);
+    }
+  }
+
+  _nudge(dir) {
+    const g = this._geom();
+    let idx = this._shownIdx();
+    if (idx === 0 && dir > 0) {
+      const last = Number(this._stateObj().attributes.temperature);
+      idx = Number.isFinite(last) ? this._idxOf(last) : 1;
+    } else idx = clamp(idx + dir, 0, g.n - 1);
+    this._pending = { idx, sentAt: null };
+    this._updateDial(idx);
+    this._queueSend(1500);
+  }
+
+  _queueSend(ms) {
+    clearTimeout(this._sendT);
+    this._sendT = setTimeout(() => this._send(), ms);
+  }
+
+  _send() {
+    const p = this._pending;
+    if (!p) return;
+    if (p.idx === this._actualIdx()) {
+      this._pending = null;
+      this._render();
+      return;
+    }
+    const entity_id = this._cfg.entity;
+    p.sentAt = Date.now();
+    const call =
+      p.idx === 0
+        ? this._hass.callService('climate', 'set_hvac_mode', { entity_id, hvac_mode: 'off' })
+        : this._hass.callService('climate', 'set_temperature', {
+            entity_id,
+            temperature: this._temp(p.idx),
+            hvac_mode: 'heat',
+          });
+    call.catch((err) => {
+      this._pending = null;
+      this._render();
+      alert(`Couldn't change the heating: ${err.message || err}`);
+    });
+  }
+
+  _overrideAct(act) {
+    const timer = this._cfg.override_timer;
+    if (act === 'end') {
+      this._hass.callService('timer', 'finish', { entity_id: timer });
+      return;
+    }
+    const [domain, service] = this._cfg.adjust_script.split('.');
+    this._hass.callService(domain, service, { room: this._room, minutes: act === 'plus30' ? 30 : -30 });
+  }
+}
+
+const THERMO_CSS = `
+  ha-card.override { --ha-card-border-color: var(--hc-amber); --ha-card-border-width: 2px; }
+  .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .name { font-size: 18px; font-weight: 500; }
+  .chip { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+  .chip.heat { color: var(--hc-heat); }
+  .chip.amber { color: #1c1d20; background: var(--hc-amber); border-radius: 12px; padding: 4px 10px; font-weight: 500; }
+  .chip.amber svg { width: 14px; height: 14px; }
+  .dial { position: relative; width: 260px; max-width: 100%; aspect-ratio: 1; align-self: center; }
+  .dial svg { width: 100%; height: 100%; touch-action: none; outline: none; display: block; }
+  .track, .fill { fill: none; stroke-width: 22; stroke-linecap: round; }
+  .track { stroke: var(--hc-track); }
+  .fill { stroke: var(--hc-heat); }
+  .cur { fill: var(--primary-text-color); opacity: 0.85; }
+  .smark { fill: none; stroke: var(--primary-text-color); stroke-width: 2; stroke-dasharray: 2.5 2.5; }
+  .handle { fill: #fff; stroke: var(--ha-card-background, var(--card-background-color, #1c1d20)); stroke-width: 4; cursor: grab; filter: drop-shadow(0 1px 3px rgba(0,0,0,.35)); }
+  .override .handle { fill: var(--hc-amber); }
+  .handle.off { fill: var(--secondary-text-color); }
+  .center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; pointer-events: none; }
+  .lbl { font-size: 13px; color: var(--secondary-text-color); }
+  .lbl.amber { color: var(--hc-amber); }
+  .val { display: flex; align-items: flex-start; line-height: 1; }
+  .big { font-size: 60px; font-weight: 400; }
+  .dec { font-size: 22px; margin-top: 4px; }
+  .offtxt { font-size: 48px; color: var(--secondary-text-color); }
+  .sub { font-size: 12px; color: var(--secondary-text-color); }
+  .meta { display: flex; gap: 14px; font-size: 15px; color: var(--secondary-text-color); margin-top: 6px; }
+  .meta span { display: flex; align-items: center; gap: 4px; }
+  .meta svg { width: 15px; height: 15px; }
+  .meta .hum { color: var(--hc-hum); }
+  .pm { position: absolute; bottom: 2%; width: 44px; height: 44px; border-radius: 22px; border: 0; background: var(--hc-panel); font-size: 24px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+  .pm.minus { left: 27%; }
+  .pm.plus { right: 27%; }
+  .status { text-align: center; font-size: 14px; color: var(--secondary-text-color); }
+  .status b { font-weight: 500; color: var(--primary-text-color); }
+  .ovr { background: color-mix(in srgb, var(--hc-amber) 13%, transparent); border: 1px solid color-mix(in srgb, var(--hc-amber) 40%, transparent); border-radius: 12px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+  .ovr-row { display: flex; align-items: center; justify-content: space-between; }
+  .ovr-lbl { display: flex; align-items: center; gap: 8px; font-size: 14px; color: var(--hc-amber); }
+  .ovr-lbl svg { width: 18px; height: 18px; }
+  .ovr-left { font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .bar { height: 6px; border-radius: 3px; background: color-mix(in srgb, var(--hc-amber) 25%, transparent); overflow: hidden; }
+  .bar div { height: 100%; background: var(--hc-amber); border-radius: 3px; }
+  .ovr-txt { font-size: 13px; color: var(--secondary-text-color); }
+  .ovr-btns { display: flex; gap: 8px; }
+  .ob { flex: 1; height: 44px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--hc-amber) 45%, transparent); background: transparent; font-weight: 500; font-size: 14px; }
+  .ob.main { flex: 1.6; border: 0; background: var(--hc-amber); color: #1c1d20; }
+  .strip { display: flex; flex-direction: column; gap: 6px; background: var(--hc-panel); border-radius: 12px; padding: 12px; margin-top: 2px; }
+  .strip.link { cursor: pointer; }
+  .strip-head { display: flex; justify-content: space-between; font-size: 13px; }
+  .go { display: flex; align-items: center; gap: 2px; color: var(--hc-heat); }
+  .lbls, .ticks { position: relative; height: 14px; font-size: 11px; }
+  .lbls span { position: absolute; text-align: center; color: var(--secondary-text-color); }
+  .ticks span { position: absolute; transform: translateX(-50%); color: var(--secondary-text-color); }
+  .ticks span:first-child { transform: none; }
+  .ticks span:last-child { transform: translateX(-100%); }
+  .bar2 { position: relative; height: 14px; background: var(--hc-track); border-radius: 7px; }
+  .seg { position: absolute; top: 0; bottom: 0; background: var(--hc-heat); border-radius: 4px; }
+  .ovseg { background: repeating-linear-gradient(135deg, var(--hc-amber) 0 4px, color-mix(in srgb, var(--hc-amber) 60%, #000) 4px 8px); }
+  .nowm { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--primary-text-color); border-radius: 1px; }
+`;
+
+/* ======================================================================
+ * Schedule editor card
+ * ==================================================================== */
+
+const MODES = [
+  ['all', 'Every day'],
+  ['week', 'Weekdays + weekend'],
+  ['each', 'Each day'],
+];
+const sameBlocks = (a, b) =>
+  JSON.stringify(a.map((x) => [x.s, x.e, x.t])) === JSON.stringify(b.map((x) => [x.s, x.e, x.t]));
+const copyBlocks = (bl) => bl.map((b) => ({ ...b, data: { ...b.data } }));
+
+class HeatingScheduleCard extends HTMLElement {
+  static getStubConfig() {
+    return { schedule: '' };
+  }
+
+  setConfig(config) {
+    if (!config || !config.schedule) throw new Error('Set "schedule" to a schedule helper');
+    this._cfg = { ...config };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._item = null;
+    if (this._hass) this._load(false);
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    const s = hass.states[this._cfg.schedule];
+    const stamp = s && s.last_updated;
+    if (first) {
+      this._stamp = stamp;
+      this._load(false);
+    } else if (stamp !== this._stamp) {
+      this._stamp = stamp;
+      if (!this._dirty && !this._drag && this._open == null) this._load(true);
+    }
+  }
+
+  getCardSize() {
+    return 16;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  async _load(force) {
+    try {
+      this._item = await scheduleItem(this._hass, this._cfg.schedule, force);
+      this._err = null;
+    } catch (e) {
+      this._item = null;
+      this._err =
+        e && e.code === 'unauthorized'
+          ? 'Only Home Assistant administrators can change heating schedules.'
+          : `Couldn't load the schedule: ${(e && e.message) || e}`;
+    }
+    if (this._item) {
+      this._days = toDays(this._item);
+      this._dirty = false;
+      this._detectMode();
+    }
+    this._render();
+  }
+
+  _detectMode() {
+    const d = this._days;
+    const today = dayIdx(new Date());
+    if (d.every((x) => sameBlocks(x, d[0]))) {
+      this._mode = 'all';
+      this._sel = 'all';
+    } else if ([1, 2, 3, 4].every((i) => sameBlocks(d[i], d[0]))) {
+      this._mode = 'week';
+      this._sel = today < 5 ? 'wd' : today === 5 ? 'sat' : 'sun';
+    } else {
+      this._mode = 'each';
+      this._sel = today;
+    }
+  }
+
+  _group() {
+    if (this._mode === 'all') return [0, 1, 2, 3, 4, 5, 6];
+    if (this._mode === 'week') return this._sel === 'wd' ? [0, 1, 2, 3, 4] : this._sel === 'sat' ? [5] : [6];
+    return [this._sel];
+  }
+
+  _groupLabel() {
+    if (this._mode === 'all') return 'Every day';
+    if (this._mode === 'week') return this._sel === 'wd' ? 'Mon – Fri' : this._sel === 'sat' ? 'Saturday' : 'Sunday';
+    return LONG[this._sel];
+  }
+
+  _blocks() {
+    return this._days[this._group()[0]];
+  }
+
+  _commitGroup(blocks) {
+    blocks.sort((a, b) => a.s - b.s);
+    for (const d of this._group()) this._days[d] = copyBlocks(blocks);
+    this._dirty = true;
+  }
+
+  _setMode(mode) {
+    if (mode === this._mode) return;
+    const shown = copyBlocks(this._blocks());
+    const shownLabel = this._groupLabel();
+    const today = dayIdx(new Date());
+    this._note = '';
+    if (mode === 'all') {
+      if (!this._days.every((x) => sameBlocks(x, this._days[0]))) {
+        for (let i = 0; i < 7; i++) this._days[i] = copyBlocks(shown);
+        this._dirty = true;
+        this._note = `Every day now uses the ${shownLabel} times. Press Save to keep this.`;
+      }
+      this._sel = 'all';
+    } else if (mode === 'week') {
+      if (![1, 2, 3, 4].every((i) => sameBlocks(this._days[i], this._days[0]))) {
+        const src = this._mode === 'each' && this._sel < 5 ? this._sel : 0;
+        const bl = copyBlocks(this._days[src]);
+        for (let i = 0; i < 5; i++) this._days[i] = copyBlocks(bl);
+        this._dirty = true;
+        this._note = `Mon – Fri now use the ${LONG[src]} times. Press Save to keep this.`;
+      }
+      this._sel = today < 5 ? 'wd' : today === 5 ? 'sat' : 'sun';
+    } else {
+      this._sel = today;
+    }
+    this._mode = mode;
+    this._render();
+  }
+
+  _render() {
+    if (!this.shadowRoot) return;
+    const title = esc(this._cfg.name || (this._item ? this._item.name : 'Heating schedule'));
+    if (!this._item) {
+      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${SCHED_CSS}</style>
+        <ha-card><div class="top"><div class="title">${title}</div></div>
+        <div class="muted">${esc(this._err || 'Loading…')}</div></ha-card>`;
+      return;
+    }
+    const segs = MODES.map(
+      ([k, l]) => `<button class="sg ${this._mode === k ? 'on' : ''}" data-mode="${k}" aria-pressed="${this._mode === k}">${l}</button>`
+    ).join('');
+    let chips = '';
+    if (this._mode === 'week') {
+      chips = [
+        ['wd', 'Mon – Fri'],
+        ['sat', 'Sat'],
+        ['sun', 'Sun'],
+      ]
+        .map(([k, l]) => `<button class="chip ${this._sel === k ? 'on' : ''}" data-sel="${k}">${l}</button>`)
+        .join('');
+    } else if (this._mode === 'each') {
+      chips = SHORT.map(
+        (l, i) => `<button class="chip ${this._sel === i ? 'on' : ''}" data-sel="${i}">${l}</button>`
+      ).join('');
+    }
+    const hours = [0, 3, 6, 9, 12, 15, 18, 21, 24]
+      .map((h) => `<span style="top:${((h / 24) * 100).toFixed(3)}%">${pad(h)}</span>`)
+      .join('');
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${SCHED_CSS}</style>
+      <ha-card>
+        <div class="top">
+          <div class="title">${title}</div>
+          <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'Saving…' : 'Save'}</button>
+        </div>
+        <div class="segs">${segs}</div>
+        ${chips ? `<div class="chips">${chips}</div>` : ''}
+        ${this._note ? `<div class="note">${esc(this._note)}</div>` : ''}
+        ${this._err ? `<div class="err">${esc(this._err)}</div>` : ''}
+        <div class="tlwrap">
+          <div class="hours">${hours}</div>
+          <div class="tl"></div>
+        </div>
+        <button class="add">${icon('plus')}Add heating period</button>
+        <div class="hint">Drag the white handles to change times (15-minute steps) · tap a period to set its temperature</div>
+        ${this._dirty ? `<div class="dirty"><span>Unsaved changes</span><button class="undo">Undo</button><button class="save2">Save</button></div>` : ''}
+        <dialog class="sheet"></dialog>
+      </ha-card>`;
+    this._buildTl();
+    this._wire();
+  }
+
+  _wire() {
+    const r = this.shadowRoot;
+    r.querySelectorAll('.sg').forEach((b) => b.addEventListener('click', () => this._setMode(b.dataset.mode)));
+    r.querySelectorAll('.chip').forEach((b) =>
+      b.addEventListener('click', () => {
+        this._sel = this._mode === 'each' ? Number(b.dataset.sel) : b.dataset.sel;
+        this._note = '';
+        this._render();
+      })
+    );
+    r.querySelector('.add').addEventListener('click', () => this._add());
+    r.querySelectorAll('.save, .save2').forEach((b) => b.addEventListener('click', () => this._save()));
+    const undo = r.querySelector('.undo');
+    if (undo)
+      undo.addEventListener('click', () => {
+        this._note = '';
+        this._load(false);
+      });
+    const dlg = r.querySelector('.sheet');
+    dlg.addEventListener('click', (e) => {
+      if (e.target === dlg) dlg.close();
+    });
+    dlg.addEventListener('close', () => {
+      this._open = null;
+      this._buildTl();
+    });
+  }
+
+  /* timeline */
+  _bounds(blocks) {
+    const out = [];
+    blocks.forEach((b, i) => {
+      const last = out[out.length - 1];
+      if (i > 0 && last && last.left === i - 1 && blocks[i - 1].e === b.s) last.right = i;
+      else out.push({ left: null, right: i });
+      out.push({ left: i, right: null });
+    });
+    return out;
+  }
+
+  _bPos(bd, blocks) {
+    return bd.right !== null ? blocks[bd.right].s : blocks[bd.left].e;
+  }
+
+  _buildTl() {
+    const tl = this.shadowRoot.querySelector('.tl');
+    if (!tl) return;
+    const blocks = this._blocks();
+    this._bd = this._bounds(blocks);
+    const pc = (m) => ((m / 1440) * 100).toFixed(3);
+    let html = '';
+    for (let h = 3; h < 24; h += 3) html += `<div class="grid" style="top:${pc(h * 60)}%"></div>`;
+    // off labels in gaps of an hour or more
+    let prev = 0;
+    [...blocks, { s: 1440, e: 1440 }].forEach((b) => {
+      if (b.s - prev >= 60) html += `<div class="off" style="top:${pc((prev + b.s) / 2)}%">Off</div>`;
+      prev = Math.max(prev, b.e);
+    });
+    if (this._group().includes(dayIdx(new Date()))) {
+      const n = new Date();
+      html += `<div class="now" style="top:${pc(n.getHours() * 60 + n.getMinutes())}%"></div>`;
+    }
+    blocks.forEach((b, i) => {
+      html += `<button class="blk ${this._open === i ? 'sel' : ''}" data-i="${i}"><span class="bt"></span><span class="tt">${deg(b.t)}</span></button>`;
+    });
+    this._bd.forEach((bd, j) => {
+      html += `<div class="hdl" data-j="${j}" role="slider" aria-label="Drag to change time"></div>`;
+    });
+    html += `<div class="bubble" hidden></div>`;
+    tl.innerHTML = html;
+    this._layout();
+    tl.querySelectorAll('.blk').forEach((el) => el.addEventListener('click', () => this._openSheet(Number(el.dataset.i))));
+    tl.querySelectorAll('.hdl').forEach((el) => {
+      el.addEventListener('pointerdown', (e) => this._hDown(e, el));
+      el.addEventListener('pointermove', (e) => this._hMove(e));
+      el.addEventListener('pointerup', (e) => this._hUp(e));
+      el.addEventListener('pointercancel', (e) => this._hUp(e));
+    });
+  }
+
+  _layout() {
+    const tl = this.shadowRoot.querySelector('.tl');
+    const blocks = this._blocks();
+    const pc = (m) => ((m / 1440) * 100).toFixed(3);
+    const H = tl.getBoundingClientRect().height || 720;
+    tl.querySelectorAll('.blk').forEach((el) => {
+      const b = blocks[Number(el.dataset.i)];
+      el.style.top = `${pc(b.s)}%`;
+      el.style.height = `${pc(b.e - b.s)}%`;
+      el.classList.toggle('compact', ((b.e - b.s) / 1440) * H < 24);
+      el.querySelector('.bt').textContent = `${hhmm(b.s)} – ${hhmm(b.e)}`;
+    });
+    tl.querySelectorAll('.hdl').forEach((el) => {
+      el.style.top = `${pc(this._bPos(this._bd[Number(el.dataset.j)], blocks))}%`;
+    });
+  }
+
+  _minuteAt(e) {
+    const r = this.shadowRoot.querySelector('.tl').getBoundingClientRect();
+    return Math.round((((e.clientY - r.top) / r.height) * 1440) / SNAP) * SNAP;
+  }
+
+  _hDown(e, el) {
+    e.preventDefault();
+    e.stopPropagation();
+    el.setPointerCapture(e.pointerId);
+    const j = Number(el.dataset.j);
+    const blocks = this._blocks();
+    const bd = this._bd[j];
+    const lo = bd.left !== null ? blocks[bd.left].s + SNAP : bd.right > 0 ? blocks[bd.right - 1].e : 0;
+    const hi =
+      bd.right !== null ? blocks[bd.right].e - SNAP : bd.left < blocks.length - 1 ? blocks[bd.left + 1].s : 1440;
+    this._drag = { j, bd, lo, hi, y0: e.clientY, moved: false, start: this._bPos(bd, blocks) };
+    el.classList.add('active');
+  }
+
+  _hMove(e) {
+    const d = this._drag;
+    if (!d) return;
+    if (!d.moved && Math.abs(e.clientY - d.y0) < 4) return;
+    d.moved = true;
+    const m = clamp(this._minuteAt(e), d.lo, d.hi);
+    const blocks = this._blocks();
+    if (d.bd.left !== null) blocks[d.bd.left].e = m;
+    if (d.bd.right !== null) blocks[d.bd.right].s = m;
+    this._layout();
+    const bub = this.shadowRoot.querySelector('.bubble');
+    bub.hidden = false;
+    bub.textContent = hhmm(m);
+    bub.style.top = `${((m / 1440) * 100).toFixed(3)}%`;
+  }
+
+  _hUp() {
+    const d = this._drag;
+    if (!d) return;
+    this._drag = null;
+    if (!d.moved) {
+      this._openSheet(d.bd.right !== null ? d.bd.right : d.bd.left);
+      return;
+    }
+    const blocks = this._blocks();
+    if (this._bPos(d.bd, blocks) !== d.start) {
+      this._commitGroup(blocks);
+      this._render();
+    } else this._buildTl();
+  }
+
+  /* add / sheet */
+  _add() {
+    const blocks = this._blocks();
+    let best = null;
+    let prev = 0;
+    [...blocks, { s: 1440, e: 1440 }].forEach((b) => {
+      const gap = b.s - prev;
+      if (!best || gap > best.len) best = { from: prev, len: gap };
+      prev = Math.max(prev, b.e);
+    });
+    if (!best || best.len < 30) {
+      this._note = 'There is no free time left for another period.';
+      this._render();
+      return;
+    }
+    const len = Math.min(120, best.len);
+    const s = Math.floor((best.from + (best.len - len) / 2) / SNAP) * SNAP;
+    const t = blocks.length ? blocks[blocks.length - 1].t : 20;
+    const nb = { s: Math.max(s, best.from), e: Math.max(s, best.from) + len, t, data: {} };
+    blocks.push(nb);
+    this._commitGroup(blocks);
+    this._note = '';
+    this._render();
+    this._openSheet(this._blocks().findIndex((b) => b.s === nb.s));
+  }
+
+  _openSheet(i) {
+    const blocks = this._blocks();
+    const b = blocks[i];
+    if (!b) return;
+    this._open = i;
+    this._buildTl();
+    const dlg = this.shadowRoot.querySelector('.sheet');
+    const paint = () => {
+      dlg.innerHTML = `
+        <div class="grab"></div>
+        <div class="sh-head"><h2>${hhmm(b.s)} – ${hhmm(b.e)}</h2><span class="muted">${esc(this._groupLabel())}</span></div>
+        <div class="tbox">
+          <button class="tb" data-d="-0.5" aria-label="Half a degree cooler" ${b.t <= T_MIN ? 'disabled' : ''}>−</button>
+          <div class="tv"><span class="muted">Temperature</span><span class="tnum">${b.t.toFixed(1)}°</span></div>
+          <button class="tb" data-d="0.5" aria-label="Half a degree warmer" ${b.t >= T_MAX ? 'disabled' : ''}>+</button>
+        </div>
+        <div class="muted sh-note">To change the times, drag the white handles on the timeline.</div>
+        <div class="sh-btns"><button class="del">Delete</button><button class="done">Done</button></div>`;
+      dlg.querySelectorAll('.tb').forEach((x) =>
+        x.addEventListener('click', () => {
+          b.t = clamp(Math.round((b.t + Number(x.dataset.d)) * 2) / 2, T_MIN, T_MAX);
+          this._commitGroup(blocks);
+          this._markDirty();
+          paint();
+        })
+      );
+      dlg.querySelector('.del').addEventListener('click', () => {
+        blocks.splice(i, 1);
+        this._commitGroup(blocks);
+        this._open = null;
+        dlg.close();
+        this._render();
+      });
+      dlg.querySelector('.done').addEventListener('click', () => {
+        dlg.close();
+        this._render();
+      });
+    };
+    paint();
+    if (!dlg.open) dlg.showModal();
+  }
+
+  _markDirty() {
+    const r = this.shadowRoot;
+    r.querySelector('.save').disabled = false;
+    this._layout();
+    const el = r.querySelector(`.blk[data-i="${this._open}"] .tt`);
+    if (el) el.textContent = deg(this._blocks()[this._open].t);
+  }
+
+  /* save */
+  async _save() {
+    if (!this._dirty || this._saving) return;
+    this._saving = true;
+    this._err = null;
+    this._render();
+    const item = this._item;
+    const msg = { type: 'schedule/update', schedule_id: item.id, name: item.name };
+    if (item.icon) msg.icon = item.icon;
+    DAYS.forEach((d, i) => {
+      const merged = [];
+      for (const b of [...this._days[i]].sort((x, y) => x.s - y.s)) {
+        const last = merged[merged.length - 1];
+        if (last && last.e === b.s && last.t === b.t) last.e = b.e;
+        else merged.push({ ...b });
+      }
+      msg[d] = merged.map((b) => ({
+        from: `${hhmm(b.s)}:00`,
+        to: b.e >= 1440 ? '24:00:00' : `${hhmm(b.e)}:00`,
+        data: { ...(b.data || {}), temperature: b.t },
+      }));
+    });
+    try {
+      await this._hass.callWS(msg);
+      this._saving = false;
+      this._note = 'Saved.';
+      const keep = { mode: this._mode, sel: this._sel };
+      this._item = await scheduleItem(this._hass, this._cfg.schedule, true);
+      this._days = toDays(this._item);
+      this._dirty = false;
+      this._detectMode();
+      if (keep.mode === 'each' || (keep.mode === 'week' && this._mode !== 'all')) {
+        this._mode = keep.mode;
+        this._sel = keep.sel;
+      }
+    } catch (e) {
+      this._saving = false;
+      this._err = `Couldn't save: ${(e && e.message) || e}`;
+    }
+    this._render();
+  }
+}
+
+const SCHED_CSS = `
+  .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .title { font-size: 18px; font-weight: 500; }
+  .save, .save2 { height: 36px; padding: 0 18px; border-radius: 18px; border: 0; background: var(--hc-heat); color: var(--hc-on-heat); font-weight: 500; font-size: 14px; }
+  .segs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--hc-panel); border-radius: 12px; padding: 4px; gap: 4px; }
+  .sg { height: 36px; border: 0; border-radius: 9px; background: transparent; font-size: 13px; color: var(--secondary-text-color); }
+  .sg.on { background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; }
+  .chip { height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid var(--hc-line); background: transparent; font-size: 13px; color: var(--secondary-text-color); }
+  .chip.on { background: var(--hc-heat); border-color: transparent; color: var(--hc-on-heat); font-weight: 500; }
+  .note { font-size: 13px; color: var(--secondary-text-color); background: var(--hc-panel); border-radius: 10px; padding: 8px 12px; }
+  .err { font-size: 13px; color: var(--error-color, #db4437); }
+  .tlwrap { display: flex; padding-top: 8px; }
+  .hours { position: relative; width: 34px; flex: none; font-size: 11px; color: var(--secondary-text-color); }
+  .hours span { position: absolute; right: 8px; transform: translateY(-50%); }
+  .tl { position: relative; flex: 1; height: 720px; background: var(--hc-panel); border-radius: 12px; user-select: none; -webkit-user-select: none; }
+  .grid { position: absolute; left: 0; right: 0; height: 1px; background: var(--hc-line); }
+  .off { position: absolute; left: 0; right: 0; transform: translateY(-50%); text-align: center; font-size: 13px; color: var(--secondary-text-color); pointer-events: none; }
+  .now { position: absolute; left: -4px; right: 0; height: 2px; margin-top: -1px; background: var(--hc-now); z-index: 1; pointer-events: none; }
+  .now::before { content: ''; position: absolute; left: -2px; top: -4px; width: 10px; height: 10px; border-radius: 5px; background: var(--hc-now); }
+  .blk { position: absolute; left: 8px; right: 8px; border: 0; border-radius: 8px; background: var(--hc-heat); color: var(--hc-on-heat); font-size: 13px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; padding: 0 12px; box-sizing: border-box; overflow: visible; z-index: 2; }
+  .blk .tt { font-size: 15px; }
+  .blk.compact { font-size: 11px; }
+  .blk.compact .tt { font-size: 12px; }
+  .blk.sel { outline: 2px solid #fff; outline-offset: -2px; box-shadow: 0 4px 16px rgba(0,0,0,.45); }
+  .hdl { position: absolute; left: 50%; width: 72px; height: 32px; margin: -16px 0 0 -36px; z-index: 3; touch-action: none; cursor: ns-resize; display: flex; align-items: center; justify-content: center; }
+  .hdl::after { content: ''; width: 34px; height: 8px; border-radius: 4px; background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,.5); }
+  .hdl.active::after { width: 42px; height: 10px; }
+  .bubble { position: absolute; right: 10px; margin-top: -40px; background: #fff; color: #1c1d20; font-size: 13px; font-weight: 500; border-radius: 8px; padding: 5px 9px; box-shadow: 0 2px 8px rgba(0,0,0,.5); z-index: 4; pointer-events: none; }
+  .add { height: 48px; border-radius: 12px; border: 1px dashed var(--hc-line); background: transparent; font-weight: 500; font-size: 14px; display: flex; align-items: center; justify-content: center; gap: 6px; margin-top: 4px; }
+  .add svg { width: 18px; height: 18px; }
+  .hint { font-size: 12px; color: var(--secondary-text-color); text-align: center; }
+  .dirty { position: sticky; bottom: 8px; display: flex; align-items: center; gap: 8px; background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--hc-heat); border-radius: 14px; padding: 8px 8px 8px 14px; box-shadow: 0 4px 16px rgba(0,0,0,.35); z-index: 5; }
+  .dirty span { flex: 1; font-size: 14px; }
+  .undo { height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; }
+  dialog.sheet { margin: auto auto 0; width: 100%; max-width: 480px; box-sizing: border-box; border: 0; border-radius: 20px 20px 0 0; padding: 10px 20px 24px; background: var(--ha-card-background, var(--card-background-color, #1c1d20)); color: var(--primary-text-color); font-family: inherit; }
+  dialog.sheet[open] { display: flex; flex-direction: column; gap: 18px; }
+  dialog.sheet::backdrop { background: rgba(0,0,0,.55); }
+  .grab { width: 40px; height: 5px; border-radius: 3px; background: var(--hc-line); align-self: center; }
+  .sh-head { display: flex; align-items: baseline; justify-content: space-between; }
+  .sh-head h2 { margin: 0; font-size: 20px; font-weight: 500; }
+  .sh-head span { font-size: 13px; }
+  .tbox { background: var(--hc-panel); border-radius: 14px; padding: 14px 16px; display: flex; align-items: center; justify-content: space-between; }
+  .tb { width: 56px; height: 56px; border-radius: 28px; border: 0; background: var(--hc-track); font-size: 26px; font-weight: 500; }
+  .tv { display: flex; flex-direction: column; align-items: center; }
+  .tv .muted { font-size: 13px; }
+  .tnum { font-size: 44px; line-height: 1.1; color: var(--hc-heat); }
+  .sh-note { font-size: 13px; text-align: center; }
+  .sh-btns { display: flex; gap: 10px; }
+  .del { flex: 1; height: 48px; border-radius: 12px; border: 1px solid color-mix(in srgb, var(--error-color, #db4437) 50%, transparent); background: transparent; color: var(--error-color, #db4437); font-weight: 500; font-size: 15px; }
+  .done { flex: 2; height: 48px; border-radius: 12px; border: 0; background: var(--hc-heat); color: var(--hc-on-heat); font-weight: 500; font-size: 15px; }
+`;
+
+if (!customElements.get('heating-thermostat-card')) customElements.define('heating-thermostat-card', HeatingThermostatCard);
+if (!customElements.get('heating-schedule-card')) customElements.define('heating-schedule-card', HeatingScheduleCard);
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === 'heating-thermostat-card')) {
+  window.customCards.push(
+    {
+      type: 'heating-thermostat-card',
+      name: 'Heating thermostat',
+      description: 'Schedule-first thermostat dial with a temporary override countdown.',
+    },
+    {
+      type: 'heating-schedule-card',
+      name: 'Heating schedule',
+      description: 'Timeline editor for a Schedule helper with per-period temperatures.',
+    }
+  );
+}
+
+console.info(`%c HEATING-CARDS %c ${HC_VERSION} `, 'background:#ff8100;color:#1c1d20;font-weight:600', 'background:#333;color:#fff');
