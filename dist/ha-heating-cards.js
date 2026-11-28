@@ -10,7 +10,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.1.0';
+const HC_VERSION = '0.1.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -18,6 +18,7 @@ const LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
 const SNAP = 15; // minutes
 const T_MIN = 5;
 const T_MAX = 25;
+const OVERRIDE_MS = 2 * 3600 * 1000; // matches the override timer's 2 hours
 
 const pad = (n) => String(n).padStart(2, '0');
 const hhmm = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}`;
@@ -277,9 +278,41 @@ class HeatingThermostatCard extends HTMLElement {
   _timerObj() {
     return this._cfg.override_timer && this._hass.states[this._cfg.override_timer];
   }
-  _overrideActive() {
+  _timerActive() {
     const t = this._timerObj();
     return !!t && t.state === 'active';
+  }
+  // True while the timer runs, and for a few seconds after this card started an
+  // override but before the timer's new state has come back from HA.
+  _overrideActive() {
+    if (this._timerActive()) {
+      this._optOvr = null;
+      return true;
+    }
+    if (this._optOvr && Date.now() - this._optOvr.at > 15000) this._optOvr = null;
+    return !!this._optOvr;
+  }
+  _overrideEnd() {
+    if (this._timerActive()) return new Date(this._timerObj().attributes.finishes_at);
+    return new Date(this._optOvr ? this._optOvr.until : Date.now() + OVERRIDE_MS);
+  }
+  _overrideDurMs() {
+    if (!this._timerActive()) return OVERRIDE_MS;
+    const dur = String(this._timerObj().attributes.duration || '2:00:00').split(':').map(Number);
+    return ((dur[0] || 0) * 3600 + (dur[1] || 0) * 60 + (dur[2] || 0)) * 1000 || OVERRIDE_MS;
+  }
+  // Does dial position idx differ from what the schedule wants right now?
+  _offSchedule(idx) {
+    const sn = this._schedNow();
+    if (!sn) return false;
+    if (!sn.cur.on) return idx !== 0;
+    return idx === 0 || this._temp(idx) !== Number(sn.cur.t);
+  }
+  // Show the override at once, before HA confirms it.
+  _expectOverride(idx) {
+    if (!this._cfg.override_timer || this._timerActive()) return;
+    if (this._offSchedule(idx)) this._optOvr = { at: Date.now(), until: Date.now() + OVERRIDE_MS };
+    else this._optOvr = null;
   }
 
   _settlePending() {
@@ -361,10 +394,9 @@ class HeatingThermostatCard extends HTMLElement {
 
     let lower = '';
     if (ovr) {
-      const fin = new Date(timer.attributes.finishes_at);
+      const fin = this._overrideEnd();
       const rem = Math.max(0, fin - Date.now());
-      const dur = String(timer.attributes.duration || '2:00:00').split(':').map(Number);
-      const durMs = ((dur[0] || 0) * 3600 + (dur[1] || 0) * 60 + (dur[2] || 0)) * 1000 || 7200000;
+      const durMs = this._overrideDurMs();
       const mins = Math.ceil(rem / 60000);
       const left = `${Math.floor(mins / 60)}:${pad(mins % 60)}`;
       let back = '';
@@ -387,7 +419,7 @@ class HeatingThermostatCard extends HTMLElement {
       lower = `<div class="status">${this._statusLine(sn)}</div>`;
     }
 
-    const strip = this._strip(ovr ? new Date(timer.attributes.finishes_at) : null);
+    const strip = this._strip(ovr ? this._overrideEnd() : null);
 
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${THERMO_CSS}</style>
       <ha-card class="${ovr ? 'override' : ''}">
@@ -400,6 +432,7 @@ class HeatingThermostatCard extends HTMLElement {
             ${curF === null ? '' : `<circle class="cur" cx="${cx.toFixed(2)}" cy="${cy.toFixed(2)}" r="4.5"/>`}
             <circle class="handle" r="15" cx="0" cy="0"/>
           </svg>
+          <div class="grab" aria-hidden="true"></div>
           <div class="center">
             <div class="lbl"></div>
             <div class="val"></div>
@@ -460,6 +493,10 @@ class HeatingThermostatCard extends HTMLElement {
     h.setAttribute('cx', x.toFixed(2));
     h.setAttribute('cy', y.toFixed(2));
     h.classList.toggle('off', idx === 0);
+    const grab = root.querySelector('.grab');
+    grab.style.left = `${(x / 3).toFixed(2)}%`;
+    grab.style.top = `${(y / 3).toFixed(2)}%`;
+    root.querySelector('ha-card').classList.toggle('override', ovr);
     const lbl = root.querySelector('.lbl');
     const val = root.querySelector('.val');
     if (idx === 0) {
@@ -481,10 +518,15 @@ class HeatingThermostatCard extends HTMLElement {
   _wire() {
     const root = this.shadowRoot;
     const svg = root.querySelector('svg');
-    svg.addEventListener('pointerdown', (e) => this._down(e, svg));
-    svg.addEventListener('pointermove', (e) => this._move(e, svg));
-    svg.addEventListener('pointerup', () => this._up());
-    svg.addEventListener('pointercancel', () => this._up());
+    const grab = root.querySelector('.grab');
+    // Touch: only the dot (a finger-sized area around it) drags, so a swipe
+    // anywhere else on the dial scrolls the page. Mouse: the whole ring drags.
+    for (const el of [svg, grab]) {
+      el.addEventListener('pointerdown', (e) => this._down(e, svg, el));
+      el.addEventListener('pointermove', (e) => this._move(e, svg));
+      el.addEventListener('pointerup', () => this._up());
+      el.addEventListener('pointercancel', () => this._up());
+    }
     svg.addEventListener('keydown', (e) => {
       if (e.key === 'ArrowUp' || e.key === 'ArrowRight') this._nudge(1), e.preventDefault();
       if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') this._nudge(-1), e.preventDefault();
@@ -504,15 +546,19 @@ class HeatingThermostatCard extends HTMLElement {
     return { x: ((e.clientX - r.left) / r.width) * 300, y: ((e.clientY - r.top) / r.height) * 300 };
   }
 
-  _down(e, svg) {
+  _down(e, svg, el) {
+    const onGrab = el !== svg;
+    if (!onGrab && e.pointerType !== 'mouse') return;
     const p = this._svgPoint(e, svg);
     const d = Math.hypot(p.x - CX, p.y - CY);
-    if (d < 82 || d > 165) return;
+    if (!onGrab && (d < 82 || d > 165)) return;
     e.preventDefault();
+    e.stopPropagation();
     this._dragging = true;
     clearTimeout(this._sendT);
-    svg.setPointerCapture(e.pointerId);
-    this._dragTo(p);
+    el.setPointerCapture(e.pointerId);
+    // Grabbing the dot doesn't move it; only moving does.
+    if (!onGrab) this._dragTo(p);
   }
 
   _move(e, svg) {
@@ -523,7 +569,10 @@ class HeatingThermostatCard extends HTMLElement {
   _up() {
     if (!this._dragging) return;
     this._dragging = false;
-    this._queueSend(700);
+    if (!this._pending) return; // grabbed and let go without moving
+    this._expectOverride(this._pending.idx);
+    this._send();
+    this._render();
   }
 
   _dragTo(p) {
@@ -549,8 +598,11 @@ class HeatingThermostatCard extends HTMLElement {
       idx = Number.isFinite(last) ? this._idxOf(last) : 1;
     } else idx = clamp(idx + dir, 0, g.n - 1);
     this._pending = { idx, sentAt: null };
-    this._updateDial(idx);
-    this._queueSend(1500);
+    const wasOvr = this._overrideActive();
+    this._expectOverride(idx);
+    if (this._overrideActive() !== wasOvr) this._render();
+    else this._updateDial(idx);
+    this._queueSend(800); // short wait so several taps become one change
   }
 
   _queueSend(ms) {
@@ -559,15 +611,20 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   _send() {
+    clearTimeout(this._sendT);
     const p = this._pending;
-    if (!p) return;
+    if (!p || p.sentAt) return;
     if (p.idx === this._actualIdx()) {
       this._pending = null;
+      this._optOvr = null;
       this._render();
       return;
     }
     const entity_id = this._cfg.entity;
     p.sentAt = Date.now();
+    // Start the override timer here rather than waiting for the override
+    // automation (it waits 5 s and then skips, because the timer is running).
+    const startTimer = !!this._optOvr && !this._timerActive();
     const call =
       p.idx === 0
         ? this._hass.callService('climate', 'set_hvac_mode', { entity_id, hvac_mode: 'off' })
@@ -576,11 +633,20 @@ class HeatingThermostatCard extends HTMLElement {
             temperature: this._temp(p.idx),
             hvac_mode: 'heat',
           });
-    call.catch((err) => {
-      this._pending = null;
-      this._render();
-      alert(`Couldn't change the heating: ${err.message || err}`);
-    });
+    call
+      .then(() => {
+        if (startTimer)
+          return this._hass.callService('timer', 'start', {
+            entity_id: this._cfg.override_timer,
+            duration: '02:00:00',
+          });
+      })
+      .catch((err) => {
+        this._pending = null;
+        this._optOvr = null;
+        this._render();
+        alert(`Couldn't change the heating: ${err.message || err}`);
+      });
   }
 
   _overrideAct(act) {
@@ -603,7 +669,8 @@ const THERMO_CSS = `
   .chip.amber { color: #1c1d20; background: var(--hc-amber); border-radius: 12px; padding: 4px 10px; font-weight: 500; }
   .chip.amber svg { width: 14px; height: 14px; }
   .dial { position: relative; width: 260px; max-width: 100%; aspect-ratio: 1; align-self: center; }
-  .dial svg { width: 100%; height: 100%; touch-action: none; outline: none; display: block; }
+  .dial svg { width: 100%; height: 100%; touch-action: manipulation; outline: none; display: block; }
+  .grab { position: absolute; width: 56px; height: 56px; margin: -28px 0 0 -28px; border-radius: 50%; touch-action: none; cursor: grab; -webkit-tap-highlight-color: transparent; }
   .track, .fill { fill: none; stroke-width: 22; stroke-linecap: round; }
   .track { stroke: var(--hc-track); }
   .fill { stroke: var(--hc-heat); }
