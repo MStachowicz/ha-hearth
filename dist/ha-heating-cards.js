@@ -830,7 +830,7 @@ class HeatingScheduleCard extends HTMLElement {
           <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'Saving…' : 'Save'}</button>
         </div>
         <div class="segs">${segs}</div>
-        ${chips ? `<div class="chips">${chips}</div>` : ''}
+        ${chips ? `<div class="chips ${this._mode === 'each' ? 'days' : ''}">${chips}</div>` : ''}
         ${this._note ? `<div class="note">${esc(this._note)}</div>` : ''}
         ${this._err ? `<div class="err">${esc(this._err)}</div>` : ''}
         <div class="tlwrap">
@@ -1121,6 +1121,8 @@ const SCHED_CSS = `
   .sg.on { background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
   .chips { display: flex; gap: 6px; flex-wrap: wrap; }
   .chip { height: 34px; padding: 0 12px; border-radius: 17px; border: 1px solid var(--hc-line); background: transparent; font-size: 13px; color: var(--secondary-text-color); }
+  .chips.days { flex-wrap: nowrap; gap: 4px; }
+  .chips.days .chip { flex: 1; min-width: 0; padding: 0; }
   .chip.on { background: var(--hc-heat); border-color: transparent; color: var(--hc-on-heat); font-weight: 500; }
   .note { font-size: 13px; color: var(--secondary-text-color); background: var(--hc-panel); border-radius: 10px; padding: 8px 12px; }
   .err { font-size: 13px; color: var(--error-color, #db4437); }
