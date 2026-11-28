@@ -42,7 +42,7 @@ function navigate(path) {
 
 /* ---------- schedule helper data (shared by both cards) ---------- */
 
-const store = { list: null, at: 0, promise: null };
+const store = { list: null, at: 0, promise: null, listeners: new Set() };
 
 function fetchSchedules(hass, force = false) {
   if (!force && store.list && Date.now() - store.at < 60000) return Promise.resolve(store.list);
@@ -52,6 +52,7 @@ function fetchSchedules(hass, force = false) {
       store.list = list;
       store.at = Date.now();
       store.promise = null;
+      setTimeout(() => store.listeners.forEach((f) => f()));
       return list;
     },
     (err) => {
@@ -206,13 +207,21 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   connectedCallback() {
+    this._lastTick = Date.now();
     this._tick = setInterval(() => {
-      if (this._overrideActive() && !this._dragging) this._render();
+      if (!this._hass || this._dragging || this._pending) return;
+      if (this._overrideActive() || Date.now() - this._lastTick > 60000) {
+        this._lastTick = Date.now();
+        this._render();
+      }
     }, 15000);
+    this._onList = () => this._cfg && this._cfg.schedule && this._hass && this._loadSchedule(false);
+    store.listeners.add(this._onList);
   }
 
   disconnectedCallback() {
     clearInterval(this._tick);
+    store.listeners.delete(this._onList);
   }
 
   getCardSize() {
@@ -686,6 +695,11 @@ class HeatingScheduleCard extends HTMLElement {
     }
   }
 
+  connectedCallback() {
+    // pick up changes made elsewhere each time the editor is opened
+    if (this._hass && this._cfg && !this._dirty && !this._saving) this._load(true);
+  }
+
   getCardSize() {
     return 16;
   }
@@ -748,6 +762,7 @@ class HeatingScheduleCard extends HTMLElement {
     blocks.sort((a, b) => a.s - b.s);
     for (const d of this._group()) this._days[d] = copyBlocks(blocks);
     this._dirty = true;
+    if (this._note === 'Saved.') this._note = '';
   }
 
   _setMode(mode) {
