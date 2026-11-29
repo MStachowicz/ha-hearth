@@ -5,12 +5,15 @@
  *                                   dial starts a temporary override (shown with a
  *                                   countdown, -30 / +30 and "Back to schedule").
  *   custom:heating-schedule-card    A timeline editor for a Schedule helper whose
- *                                   blocks carry {temperature: ...} in their data.
+ *                                   blocks carry {temperature: ...} in their data
+ *                                   (or, with on_off: true, plain on/off periods).
+ *   custom:heating-hot-water-card   Schedule-first hot water: on/off status, Boost /
+ *                                   Turn off for a while, and the same countdown.
  *
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.1.2';
+const HC_VERSION = '0.2.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -112,6 +115,37 @@ function nextChange(days, now) {
     }
   }
   return null;
+}
+
+// Today's schedule as a bar (shared by the thermostat and hot water cards).
+function stripHtml(days, overrideEnd, link, temps) {
+  if (!days) return '';
+  const blocks = days[dayIdx(new Date())];
+  const now = new Date();
+  const nowM = now.getHours() * 60 + now.getMinutes();
+  const pc = (m) => ((m / 1440) * 100).toFixed(2);
+  const segs = blocks
+    .map((b) => `<div class="seg" style="left:${pc(b.s)}%;width:${pc(b.e - b.s)}%"></div>`)
+    .join('');
+  const labels = temps
+    ? blocks
+        .filter((b) => b.e - b.s >= 50)
+        .map((b) => `<span style="left:${pc(b.s)}%;width:${pc(b.e - b.s)}%">${deg(b.t)}</span>`)
+        .join('')
+    : '';
+  let ov = '';
+  if (overrideEnd) {
+    const endM =
+      overrideEnd.toDateString() === now.toDateString() ? overrideEnd.getHours() * 60 + overrideEnd.getMinutes() : 1440;
+    if (endM > nowM) ov = `<div class="seg ovseg" style="left:${pc(nowM)}%;width:${pc(endM - nowM)}%"></div>`;
+  }
+  return `
+    <div class="strip ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''}>
+      <div class="strip-head"><span class="muted">Today</span>${link ? `<span class="go">Schedule${icon('chev')}</span>` : ''}</div>
+      ${temps ? `<div class="lbls">${labels}</div>` : ''}
+      <div class="bar2">${segs}${ov}<div class="nowm" style="left:${pc(nowM)}%"></div></div>
+      <div class="ticks"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
+    </div>`;
 }
 
 function when(at, now) {
@@ -453,33 +487,7 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   _strip(overrideEnd) {
-    let blocks = [];
-    if (this._days) blocks = this._days[dayIdx(new Date())];
-    else return '';
-    const now = new Date();
-    const nowM = now.getHours() * 60 + now.getMinutes();
-    const pc = (m) => ((m / 1440) * 100).toFixed(2);
-    const segs = blocks
-      .map((b) => `<div class="seg" style="left:${pc(b.s)}%;width:${pc(b.e - b.s)}%"></div>`)
-      .join('');
-    const labels = blocks
-      .filter((b) => b.e - b.s >= 50)
-      .map((b) => `<span style="left:${pc(b.s)}%;width:${pc(b.e - b.s)}%">${deg(b.t)}</span>`)
-      .join('');
-    let ov = '';
-    if (overrideEnd) {
-      const endM =
-        overrideEnd.toDateString() === now.toDateString() ? overrideEnd.getHours() * 60 + overrideEnd.getMinutes() : 1440;
-      if (endM > nowM) ov = `<div class="seg ovseg" style="left:${pc(nowM)}%;width:${pc(endM - nowM)}%"></div>`;
-    }
-    const link = this._cfg.schedule_path;
-    return `
-      <div class="strip ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''}>
-        <div class="strip-head"><span class="muted">Today</span>${link ? `<span class="go">Schedule${icon('chev')}</span>` : ''}</div>
-        <div class="lbls">${labels}</div>
-        <div class="bar2">${segs}${ov}<div class="nowm" style="left:${pc(nowM)}%"></div></div>
-        <div class="ticks"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
-      </div>`;
+    return stripHtml(this._days, overrideEnd, this._cfg.schedule_path, true);
   }
 
   _updateDial(idx) {
@@ -733,6 +741,11 @@ const MODES = [
 ];
 const sameBlocks = (a, b) =>
   JSON.stringify(a.map((x) => [x.s, x.e, x.t])) === JSON.stringify(b.map((x) => [x.s, x.e, x.t]));
+const withoutTemp = (data) => {
+  const d = { ...(data || {}) };
+  delete d.temperature;
+  return d;
+};
 const copyBlocks = (bl) => bl.map((b) => ({ ...b, data: { ...b.data } }));
 
 class HeatingScheduleCard extends HTMLElement {
@@ -904,8 +917,8 @@ class HeatingScheduleCard extends HTMLElement {
           <div class="hours">${hours}</div>
           <div class="tl"></div>
         </div>
-        <button class="add">${icon('plus')}Add heating period</button>
-        <div class="hint">Drag the white handles to change times (15-minute steps) · tap a period to set its temperature</div>
+        <button class="add">${icon('plus')}${this._cfg.on_off ? 'Add period' : 'Add heating period'}</button>
+        <div class="hint">Drag the white handles to change times (15-minute steps) · tap a period to ${this._cfg.on_off ? 'delete it' : 'set its temperature'}</div>
         ${this._dirty ? `<div class="dirty"><span>Unsaved changes</span><button class="undo">Undo</button><button class="save2">Save</button></div>` : ''}
         <dialog class="sheet"></dialog>
       </ha-card>`;
@@ -976,7 +989,7 @@ class HeatingScheduleCard extends HTMLElement {
       html += `<div class="now" style="top:${pc(n.getHours() * 60 + n.getMinutes())}%"></div>`;
     }
     blocks.forEach((b, i) => {
-      html += `<button class="blk ${this._open === i ? 'sel' : ''}" data-i="${i}"><span class="bt"></span><span class="tt">${deg(b.t)}</span></button>`;
+      html += `<button class="blk ${this._open === i ? 'sel' : ''}" data-i="${i}"><span class="bt"></span><span class="tt">${this._cfg.on_off ? '' : deg(b.t)}</span></button>`;
     });
     this._bd.forEach((bd, j) => {
       html += `<div class="hdl" data-j="${j}" role="slider" aria-label="Drag to change time"></div>`;
@@ -1097,11 +1110,11 @@ class HeatingScheduleCard extends HTMLElement {
       dlg.innerHTML = `
         <div class="grab"></div>
         <div class="sh-head"><h2>${hhmm(b.s)} – ${hhmm(b.e)}</h2><span class="muted">${esc(this._groupLabel())}</span></div>
-        <div class="tbox">
+        ${this._cfg.on_off ? '' : `<div class="tbox">
           <button class="tb" data-d="-0.5" aria-label="Half a degree cooler" ${b.t <= T_MIN ? 'disabled' : ''}>−</button>
           <div class="tv"><span class="muted">Temperature</span><span class="tnum">${b.t.toFixed(1)}°</span></div>
           <button class="tb" data-d="0.5" aria-label="Half a degree warmer" ${b.t >= T_MAX ? 'disabled' : ''}>+</button>
-        </div>
+        </div>`}
         <div class="muted sh-note">To change the times, drag the white handles on the timeline.</div>
         <div class="sh-btns"><button class="del">Delete</button><button class="done">Done</button></div>`;
       dlg.querySelectorAll('.tb').forEach((x) =>
@@ -1155,7 +1168,7 @@ class HeatingScheduleCard extends HTMLElement {
       msg[d] = merged.map((b) => ({
         from: `${hhmm(b.s)}:00`,
         to: b.e >= 1440 ? '24:00:00' : `${hhmm(b.e)}:00`,
-        data: { ...(b.data || {}), temperature: b.t },
+        data: this._cfg.on_off ? withoutTemp(b.data) : { ...(b.data || {}), temperature: b.t },
       }));
     });
     try {
@@ -1234,7 +1247,234 @@ const SCHED_CSS = `
   .done { flex: 2; height: 48px; border-radius: 12px; border: 0; background: var(--hc-heat); color: var(--hc-on-heat); font-weight: 500; font-size: 15px; }
 `;
 
+/* ======================================================================
+ * Hot water card (on/off schedule with a temporary override)
+ * ==================================================================== */
+
+class HeatingHotWaterCard extends HTMLElement {
+  static getStubConfig() {
+    return { entity: '', schedule: '', override_timer: '' };
+  }
+
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error('Set "entity" to the hot water on/off entity');
+    this._cfg = { adjust_script: 'script.heating_override_adjust', boost_minutes: 60, ...config };
+    this._room =
+      config.room ||
+      String(config.override_timer || '')
+        .replace(/^timer\./, '')
+        .replace(/_heating_override$/, '');
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    const c = this._cfg;
+    const ids = [c.entity, c.schedule, c.override_timer];
+    if (old && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
+    const sch = c.schedule && hass.states[c.schedule];
+    const stamp = sch && sch.last_updated;
+    if (c.schedule && (stamp !== this._schedStamp || !this._days)) {
+      this._schedStamp = stamp;
+      this._loadSchedule(!!old);
+    }
+    this._render();
+  }
+
+  connectedCallback() {
+    this._lastTick = Date.now();
+    this._tick = setInterval(() => {
+      if (!this._hass) return;
+      if (this._overrideActive() || Date.now() - this._lastTick > 60000) {
+        this._lastTick = Date.now();
+        this._render();
+      }
+    }, 15000);
+    this._onList = () => this._cfg && this._cfg.schedule && this._hass && this._loadSchedule(false);
+    store.listeners.add(this._onList);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    store.listeners.delete(this._onList);
+  }
+
+  getCardSize() {
+    return 5;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  async _loadSchedule(force) {
+    try {
+      this._days = toDays(await scheduleItem(this._hass, this._cfg.schedule, force));
+    } catch (e) {
+      this._days = null; // non-admin users: fall back to the entity's attributes
+    }
+    this._render();
+  }
+
+  _boostMs() {
+    return (Number(this._cfg.boost_minutes) || 60) * 60000;
+  }
+  _timerObj() {
+    return this._cfg.override_timer && this._hass.states[this._cfg.override_timer];
+  }
+  _timerActive() {
+    const t = this._timerObj();
+    return !!t && t.state === 'active';
+  }
+  _overrideActive() {
+    if (this._timerActive()) {
+      this._optOvr = null;
+      return true;
+    }
+    if (this._optOvr && Date.now() - this._optOvr.at > 15000) this._optOvr = null;
+    return !!this._optOvr;
+  }
+  _overrideEnd() {
+    if (this._timerActive()) return new Date(this._timerObj().attributes.finishes_at);
+    return new Date(this._optOvr ? this._optOvr.until : Date.now() + this._boostMs());
+  }
+  _overrideDurMs() {
+    if (!this._timerActive()) return this._boostMs();
+    const dur = String(this._timerObj().attributes.duration || '1:00:00').split(':').map(Number);
+    return ((dur[0] || 0) * 3600 + (dur[1] || 0) * 60 + (dur[2] || 0)) * 1000 || this._boostMs();
+  }
+
+  _schedNow() {
+    const now = new Date();
+    if (this._days) return { cur: stateAt(this._days, now), next: nextChange(this._days, now) };
+    const s = this._cfg.schedule && this._hass.states[this._cfg.schedule];
+    if (!s) return null;
+    const ne = s.attributes.next_event ? new Date(s.attributes.next_event) : null;
+    return { cur: { on: s.state === 'on' }, next: ne ? { at: ne, state: { on: s.state !== 'on' } } : null };
+  }
+
+  _statusLine(sn) {
+    if (!sn) return '';
+    const now = new Date();
+    if (sn.cur.on) return sn.next ? `On schedule: <b>on until ${when(sn.next.at, now)}</b>` : 'On schedule: <b>on</b>';
+    return sn.next ? `On schedule: off until <b>${when(sn.next.at, now)}</b>` : 'No hot water scheduled';
+  }
+
+  _durText() {
+    const m = Math.round(this._boostMs() / 60000);
+    return m % 60 === 0 ? `${m / 60} h` : `${m} min`;
+  }
+
+  _render() {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const s = this._hass.states[this._cfg.entity];
+    const name = esc(this._cfg.name || (s && s.attributes.friendly_name) || 'Hot water');
+    if (!s || s.state === 'unavailable' || s.state === 'unknown') {
+      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${THERMO_CSS}${HW_CSS}</style>
+        <ha-card><div class="head"><div class="name">${name}</div></div>
+        <div class="muted">Hot water unavailable</div></ha-card>`;
+      return;
+    }
+    const on = ['on', 'heat'].includes(s.state);
+    const ovr = this._overrideActive();
+    const sn = this._schedNow();
+
+    let chip;
+    if (ovr) chip = `<div class="chip amber">${icon('hand')}Manual</div>`;
+    else if (on) chip = `<div class="chip heat">${icon('flame')}Heating</div>`;
+    else chip = `<div class="chip muted">Off</div>`;
+
+    let lower;
+    if (ovr) {
+      const fin = this._overrideEnd();
+      const rem = Math.max(0, fin - Date.now());
+      const mins = Math.ceil(rem / 60000);
+      const left = `${Math.floor(mins / 60)}:${pad(mins % 60)}`;
+      const back = this._days ? (stateAt(this._days, fin).on ? ' (on)' : ' (off)') : '';
+      lower = `
+        <div class="ovr">
+          <div class="ovr-row"><div class="ovr-lbl">${icon('timer')}Back to schedule in</div><div class="ovr-left">${left}</div></div>
+          <div class="bar"><div style="width:${clamp((rem / this._overrideDurMs()) * 100, 0, 100).toFixed(1)}%"></div></div>
+          <div class="ovr-txt">At ${clock(fin)} the hot water returns to its schedule${back}.</div>
+          <div class="ovr-btns">
+            <button class="ob" data-act="minus30">−30 min</button>
+            <button class="ob" data-act="plus30">+30 min</button>
+            <button class="ob main" data-act="end">Back to schedule</button>
+          </div>
+        </div>`;
+    } else {
+      const schedOn = sn && sn.cur.on;
+      lower = `
+        <div class="status">${this._statusLine(sn)}</div>
+        <button class="act">${schedOn ? `Turn off for ${this._durText()}` : `Boost for ${this._durText()}`}</button>`;
+    }
+
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${THERMO_CSS}${HW_CSS}</style>
+      <ha-card class="${ovr ? 'override' : ''}">
+        <div class="head"><div class="name">${name}</div>${chip}</div>
+        <div class="hero ${on ? 'on' : 'off'}">
+          <div class="hw-ic">${icon(on ? 'flame' : 'drop')}</div>
+          <div class="hw-state">${on ? 'On' : 'Off'}</div>
+          ${ovr && sn ? `<div class="sub">Schedule: ${sn.cur.on ? 'on' : 'off'}</div>` : ''}
+        </div>
+        ${lower}
+        ${stripHtml(this._days, ovr ? this._overrideEnd() : null, this._cfg.schedule_path, false)}
+      </ha-card>`;
+    this._wire();
+  }
+
+  _wire() {
+    const root = this.shadowRoot;
+    const act = root.querySelector('.act');
+    if (act) act.addEventListener('click', () => this._start());
+    root.querySelectorAll('.ob').forEach((b) => b.addEventListener('click', () => this._overrideAct(b.dataset.act)));
+    const strip = root.querySelector('.strip.link');
+    if (strip) {
+      strip.addEventListener('click', () => navigate(this._cfg.schedule_path));
+      strip.addEventListener('keydown', (e) => e.key === 'Enter' && navigate(this._cfg.schedule_path));
+    }
+  }
+
+  // Boost (or turn off, during a scheduled period) for boost_minutes. The card only
+  // starts the override timer; an automation switches the hot water to match.
+  _start() {
+    const ms = this._boostMs();
+    this._optOvr = { at: Date.now(), until: Date.now() + ms };
+    this._render();
+    const secs = Math.round(ms / 1000);
+    const duration = `${pad(Math.floor(secs / 3600))}:${pad(Math.floor((secs % 3600) / 60))}:${pad(secs % 60)}`;
+    this._hass.callService('timer', 'start', { entity_id: this._cfg.override_timer, duration }).catch((err) => {
+      this._optOvr = null;
+      this._render();
+      alert(`Couldn't change the hot water: ${err.message || err}`);
+    });
+  }
+
+  _overrideAct(act) {
+    const timer = this._cfg.override_timer;
+    if (act === 'end') {
+      this._hass.callService('timer', 'finish', { entity_id: timer });
+      return;
+    }
+    const [domain, service] = this._cfg.adjust_script.split('.');
+    this._hass.callService(domain, service, { room: this._room, minutes: act === 'plus30' ? 30 : -30 });
+  }
+}
+
+const HW_CSS = `
+  .hero { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 8px 0 4px; }
+  .hw-ic { width: 64px; height: 64px; border-radius: 32px; display: flex; align-items: center; justify-content: center; background: var(--hc-panel); color: var(--secondary-text-color); }
+  .hero.on .hw-ic { background: color-mix(in srgb, var(--hc-heat) 20%, transparent); color: var(--hc-heat); }
+  .hw-ic svg { width: 32px; height: 32px; }
+  .hw-state { font-size: 40px; line-height: 1.1; }
+  .hero.off .hw-state { color: var(--secondary-text-color); }
+  .act { height: 44px; border-radius: 10px; border: 0; background: var(--hc-panel); font-weight: 500; font-size: 14px; }
+`;
+
 if (!customElements.get('heating-thermostat-card')) customElements.define('heating-thermostat-card', HeatingThermostatCard);
+if (!customElements.get('heating-hot-water-card')) customElements.define('heating-hot-water-card', HeatingHotWaterCard);
 if (!customElements.get('heating-schedule-card')) customElements.define('heating-schedule-card', HeatingScheduleCard);
 
 window.customCards = window.customCards || [];
@@ -1248,9 +1488,16 @@ if (!window.customCards.some((c) => c.type === 'heating-thermostat-card')) {
     {
       type: 'heating-schedule-card',
       name: 'Heating schedule',
-      description: 'Timeline editor for a Schedule helper with per-period temperatures.',
+      description: 'Timeline editor for a Schedule helper with per-period temperatures (or on/off periods).',
     }
   );
+}
+if (!window.customCards.some((c) => c.type === 'heating-hot-water-card')) {
+  window.customCards.push({
+    type: 'heating-hot-water-card',
+    name: 'Hot water',
+    description: 'Schedule-first hot water on/off with a boost / turn-off override countdown.',
+  });
 }
 
 console.info(`%c HEATING-CARDS %c ${HC_VERSION} `, 'background:#ff8100;color:#1c1d20;font-weight:600', 'background:#333;color:#fff');

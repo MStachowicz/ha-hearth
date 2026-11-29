@@ -1,6 +1,6 @@
 # Heating Cards
 
-Two Lovelace cards for a **schedule-first** heating setup in Home Assistant.
+Lovelace cards for a **schedule-first** heating and hot water setup in Home Assistant.
 
 - **`custom:heating-thermostat-card`**: a thermostat dial showing the target, room temperature and humidity. Dragging the dial (or −/+) changes the thermostat. If an override timer is running, the card turns amber and shows a countdown with −30 min, +30 min and *Back to schedule*. Below the dial: what the schedule is doing, and today's schedule as a bar that opens the editor.
 - **`custom:heating-schedule-card`**: a timeline editor for a built-in **Schedule** helper whose blocks carry `data: {temperature: …}`. Modes: Every day / Weekdays + weekend / Each day. Drag the white handles to change times in 15-minute steps; tap a period to set its temperature.
@@ -36,6 +36,22 @@ type: custom:heating-schedule-card
 schedule: schedule.bedroom_heating
 name: Bedroom schedule   # optional
 ```
+
+For an on/off schedule (no temperatures, e.g. hot water), add `on_off: true`.
+
+## Hot water card
+
+```yaml
+type: custom:heating-hot-water-card
+entity: binary_sensor.hot_water_power        # on/off entity (a water_heater in "heat" counts as on)
+schedule: schedule.hot_water                 # Schedule helper with plain on/off periods
+override_timer: timer.hot_water_heating_override
+schedule_path: /dashboard-heating/hot-water-schedule   # optional
+name: Hot water                              # optional
+boost_minutes: 60                            # optional, length of Boost / Turn off
+```
+
+Shows whether the hot water is on, what the schedule is doing, and today's periods. **Boost** (outside a period) or **Turn off** (during one) starts the override timer; −30 / +30 and *Back to schedule* work as on the thermostat card. The card only starts the timer: an automation must switch the hot water to the opposite of the schedule while the timer runs.
 
 Reading and saving schedules uses `schedule/list` and `schedule/update`, which need an administrator account. For other users the thermostat card falls back to the schedule entity's attributes.
 
