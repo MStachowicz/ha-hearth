@@ -9,11 +9,13 @@
  *                                   (or, with on_off: true, plain on/off periods).
  *   custom:heating-hot-water-card   Schedule-first hot water: on/off status, Boost /
  *                                   Turn off for a while, and the same countdown.
+ *   custom:heating-house-card       A two-storey house showing each floor's average
+ *                                   temperature, with the outside temperature beside it.
  *
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.2.0';
+const HC_VERSION = '0.3.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1473,7 +1475,167 @@ const HW_CSS = `
   .act { height: 44px; border-radius: 10px; border: 0; background: var(--hc-panel); font-weight: 500; font-size: 14px; }
 `;
 
+/* ======================================================================
+ * House card: a two-storey house with each floor's average temperature,
+ * and the outside temperature beside it.
+ * ==================================================================== */
+
+// Cool blue (14 °C and below) to warm orange (24 °C and above).
+const tempHue = (t) => clamp(210 - ((t - 14) * 185) / 10, 25, 210);
+
+const WX = {
+  sun: '<circle cx="0" cy="0" r="9"/><path d="M0-17v-5M0 17v5M-17 0h-5M17 0h5M-12-12l-3.5-3.5M12 12l3.5 3.5M-12 12l-3.5 3.5M12-12l3.5-3.5"/>',
+  moon: '<path d="M6-14a14 14 0 1 0 9 22 11 11 0 0 1-9-22z"/>',
+  cloud: '<path d="M-14 10h26a9 9 0 0 0 0-18 13 13 0 0 0-25-3 8 8 0 0 0-1 21z"/>',
+  partly:
+    '<circle cx="-7" cy="-7" r="7"/><path d="M-7-20v-3M-20-7h-3M-16-16l-2-2M2-16l2-2"/><path d="M-10 14h24a8 8 0 0 0 0-16 12 12 0 0 0-23-2 7 7 0 0 0-1 18z" class="fillbg"/>',
+  rain: '<path d="M-14 4h26a9 9 0 0 0 0-18 13 13 0 0 0-25-3 8 8 0 0 0-1 21z"/><path d="M-8 10l-3 7M0 10l-3 7M8 10l-3 7"/>',
+  snow: '<path d="M-14 4h26a9 9 0 0 0 0-18 13 13 0 0 0-25-3 8 8 0 0 0-1 21z"/><path d="M-8 12v.5M0 16v.5M8 12v.5"/>',
+};
+const WX_OF = {
+  sunny: 'sun', 'clear-night': 'moon', partlycloudy: 'partly', cloudy: 'cloud', fog: 'cloud', windy: 'cloud',
+  'windy-variant': 'cloud', rainy: 'rain', pouring: 'rain', 'lightning-rainy': 'rain', lightning: 'rain',
+  hail: 'rain', snowy: 'snow', 'snowy-rainy': 'snow', exceptional: 'cloud',
+};
+const WX_TEXT = {
+  sunny: 'Sunny', 'clear-night': 'Clear', partlycloudy: 'Partly cloudy', cloudy: 'Cloudy', fog: 'Fog', windy: 'Windy',
+  'windy-variant': 'Windy', rainy: 'Rain', pouring: 'Heavy rain', 'lightning-rainy': 'Storms', lightning: 'Lightning',
+  hail: 'Hail', snowy: 'Snow', 'snowy-rainy': 'Sleet', exceptional: '',
+};
+
+class HeatingHouseCard extends HTMLElement {
+  static getStubConfig() {
+    return { outside: '', floors: [{ name: 'Upstairs', entities: [] }, { name: 'Downstairs', entities: [] }] };
+  }
+
+  setConfig(config) {
+    if (!config || !Array.isArray(config.floors) || config.floors.length < 1)
+      throw new Error('Set "floors" (top floor first), each with "name" and "entities"');
+    this._cfg = { ...config, floors: config.floors.slice(0, 2) };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._sig = null;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    const sig = JSON.stringify(this._ids().map((id) => {
+      const s = hass.states[id];
+      return s ? [s.state, s.attributes.current_temperature, s.attributes.hvac_action] : null;
+    }));
+    if (sig === this._sig) return;
+    this._sig = sig;
+    this._render();
+  }
+
+  getCardSize() {
+    return 4;
+  }
+
+  getGridOptions() {
+    return { columns: 'full' };
+  }
+
+  _ids() {
+    const c = this._cfg;
+    return [...c.floors.flatMap((f) => f.entities || []), c.outside, c.weather].filter(Boolean);
+  }
+
+  _temp(id) {
+    const s = this._hass.states[id];
+    if (!s) return NaN;
+    return Number(id.startsWith('climate.') || id.startsWith('weather.') ? s.attributes.current_temperature ?? s.attributes.temperature : s.state);
+  }
+
+  _floor(f) {
+    const ts = (f.entities || []).map((id) => this._temp(id)).filter(Number.isFinite);
+    const heating = (f.entities || []).filter((id) => {
+      const s = this._hass.states[id];
+      return s && s.attributes.hvac_action === 'heating';
+    }).length;
+    return { name: f.name || '', avg: ts.length ? ts.reduce((a, b) => a + b, 0) / ts.length : NaN, n: ts.length, heating };
+  }
+
+  _render() {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const c = this._cfg;
+    const floors = c.floors.map((f) => this._floor(f));
+    if (floors.length === 1) floors.push(null);
+    const out = c.outside ? this._temp(c.outside) : NaN;
+    const w = c.weather && this._hass.states[c.weather];
+    const cond = w ? w.state : null;
+    const wx = WX[WX_OF[cond] || 'cloud'];
+    const fmt = (t) => (Number.isFinite(t) ? `${t.toFixed(1)}°` : '–');
+
+    const floorSvg = (f, i, y) => {
+      if (!f) return `<rect x="68" y="${y}" width="174" height="52" rx="6" class="room empty"/>`;
+      const hue = Number.isFinite(f.avg) ? tempHue(f.avg) : 0;
+      const col = Number.isFinite(f.avg) ? `hsl(${hue.toFixed(0)} 85% 55%)` : 'var(--hc-track)';
+      const heat = f.heating
+        ? `<g class="flame" transform="translate(222 ${y + 16})"><path d="M0-9c1 3 5 5 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 0 2 1 3 2 3 0-3-1-5 1-9z"/></g>
+           <text x="222" y="${y + 42}" class="heatn">${f.heating} on</text>`
+        : '';
+      return `
+        <defs><linearGradient id="g${i}" x1="0" y1="0" x2="0" y2="1">
+          <stop offset="0" stop-color="${col}" stop-opacity="0.42"/><stop offset="1" stop-color="${col}" stop-opacity="0.12"/>
+        </linearGradient></defs>
+        <rect x="68" y="${y}" width="174" height="52" rx="6" fill="url(#g${i})" class="room"/>
+        <text x="160" y="${y + 17}" class="fname">${esc(f.name)}</text>
+        <text x="160" y="${y + 43}" class="ftemp" style="fill:${Number.isFinite(f.avg) ? col : 'var(--secondary-text-color)'}">${fmt(f.avg)}</text>
+        ${heat}`;
+    };
+
+    const outCol = Number.isFinite(out) ? `hsl(${tempHue(out).toFixed(0)} 85% 60%)` : 'var(--secondary-text-color)';
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${HOUSE_CSS}</style>
+      <ha-card>
+        <svg viewBox="0 0 400 226" role="img" aria-label="${esc(
+          floors.filter(Boolean).map((f) => `${f.name} ${fmt(f.avg)}`).join(', ') + (Number.isFinite(out) ? `, outside ${fmt(out)}` : '')
+        )}">
+          <path d="M10 212H390" class="ground"/>
+          <path d="M300 212c-2-6-4-8-8-9M306 212c1-5 3-7 6-8M150 212c-1-4-3-6-6-6M372 212c1-4 3-6 6-6" class="grass"/>
+          <rect x="205" y="34" width="16" height="40" rx="2" class="wall"/>
+          <path d="M44 94L155 22L266 94Z" class="roof"/>
+          <rect x="60" y="92" width="190" height="120" rx="4" class="wall"/>
+          ${floorSvg(floors[0], 0, 98)}
+          <path d="M64 153H246" class="slab"/>
+          ${floorSvg(floors[1], 1, 156)}
+          <rect x="78" y="178" width="18" height="30" rx="2" class="door"/>
+          <rect x="78" y="110" width="18" height="18" rx="2" class="win"/>
+          <path d="M87 110v18M78 119h18" class="winbar"/>
+          <g transform="translate(332 62)" class="wx">${wx}</g>
+          <text x="332" y="128" class="otemp" style="fill:${outCol}">${fmt(out)}</text>
+          <text x="332" y="148" class="olbl">Outside${cond && WX_TEXT[cond] ? ` · ${WX_TEXT[cond]}` : ''}</text>
+        </svg>
+      </ha-card>`;
+  }
+}
+
+const HOUSE_CSS = `
+  ha-card { padding: 12px 16px; align-items: center; }
+  svg { width: 100%; max-width: 560px; display: block; overflow: visible; }
+  text { font-family: inherit; text-anchor: middle; }
+  .ground { stroke: var(--hc-line); stroke-width: 2; stroke-linecap: round; }
+  .grass { fill: none; stroke: color-mix(in srgb, #4caf50 70%, var(--primary-text-color)); stroke-width: 1.6; stroke-linecap: round; opacity: .7; }
+  .wall { fill: var(--ha-card-background, var(--card-background-color, #1c1d20)); stroke: var(--primary-text-color); stroke-opacity: .55; stroke-width: 2; }
+  .roof { fill: var(--hc-panel); stroke: var(--primary-text-color); stroke-opacity: .55; stroke-width: 2; stroke-linejoin: round; }
+  .slab { stroke: var(--primary-text-color); stroke-opacity: .35; stroke-width: 2; }
+  .room { stroke: none; }
+  .room.empty { fill: var(--hc-track); }
+  .door { fill: none; stroke: var(--primary-text-color); stroke-opacity: .35; stroke-width: 1.5; }
+  .win { fill: color-mix(in srgb, var(--hc-hum) 18%, transparent); stroke: var(--primary-text-color); stroke-opacity: .35; stroke-width: 1.5; }
+  .winbar { stroke: var(--primary-text-color); stroke-opacity: .3; stroke-width: 1; }
+  .fname { font-size: 11px; fill: var(--secondary-text-color); }
+  .ftemp { font-size: 24px; font-weight: 500; }
+  .flame path { fill: var(--hc-heat); }
+  .heatn { font-size: 9px; fill: var(--hc-heat); }
+  .wx { fill: none; stroke: var(--primary-text-color); stroke-opacity: .8; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .wx .fillbg { fill: var(--ha-card-background, var(--card-background-color, #1c1d20)); }
+  .otemp { font-size: 32px; font-weight: 500; }
+  .olbl { font-size: 11px; fill: var(--secondary-text-color); }
+`;
+
 if (!customElements.get('heating-thermostat-card')) customElements.define('heating-thermostat-card', HeatingThermostatCard);
+if (!customElements.get('heating-house-card')) customElements.define('heating-house-card', HeatingHouseCard);
 if (!customElements.get('heating-hot-water-card')) customElements.define('heating-hot-water-card', HeatingHotWaterCard);
 if (!customElements.get('heating-schedule-card')) customElements.define('heating-schedule-card', HeatingScheduleCard);
 
@@ -1491,6 +1653,13 @@ if (!window.customCards.some((c) => c.type === 'heating-thermostat-card')) {
       description: 'Timeline editor for a Schedule helper with per-period temperatures (or on/off periods).',
     }
   );
+}
+if (!window.customCards.some((c) => c.type === 'heating-house-card')) {
+  window.customCards.push({
+    type: 'heating-house-card',
+    name: 'Heating house',
+    description: 'Two-storey house with average temperature per floor and the outside temperature.',
+  });
 }
 if (!window.customCards.some((c) => c.type === 'heating-hot-water-card')) {
   window.customCards.push({
