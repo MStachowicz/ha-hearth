@@ -55,8 +55,18 @@ Shows whether the hot water is on, what the schedule is doing, and today's perio
 
 ## House card
 
-\
-A two-storey house drawing with each floor's average temperature (climate entities use , sensors their state), coloured from blue (cold) to orange (warm), with a flame when any of that floor's thermostats is heating, and the outside temperature beside it.
+```yaml
+type: custom:heating-house-card
+outside: sensor.outside_temperature   # optional
+weather: weather.home                 # optional, for the icon and condition
+floors:                               # top floor first, up to two
+  - name: Upstairs
+    entities: [climate.bedroom_thermostat, sensor.landing_temperature]
+  - name: Downstairs
+    entities: [climate.living_room_thermostat]
+```
+
+A two-storey house drawing with each floor's average temperature (climate entities use `current_temperature`, sensors their state), coloured from blue (cold) through teal and amber to orange (warm), with a flame when any of that floor's thermostats is heating, and the outside temperature beside it.
 
 Reading and saving schedules uses `schedule/list` and `schedule/update`, which need an administrator account. For other users the thermostat card falls back to the schedule entity's attributes.
 
