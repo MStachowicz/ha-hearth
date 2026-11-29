@@ -10,7 +10,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.1.1';
+const HC_VERSION = '0.1.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -512,12 +512,12 @@ class HeatingThermostatCard extends HTMLElement {
     lbl.classList.toggle('amber', ovr);
     root.querySelector('.minus').disabled = idx === 0;
     root.querySelector('.plus').disabled = idx === g.n - 1;
-    root.querySelector('svg').setAttribute('aria-valuetext', idx === 0 ? 'Off' : deg(this._temp(idx)));
+    root.querySelector('.dial > svg').setAttribute('aria-valuetext', idx === 0 ? 'Off' : deg(this._temp(idx)));
   }
 
   _wire() {
     const root = this.shadowRoot;
-    const svg = root.querySelector('svg');
+    const svg = root.querySelector('.dial > svg');
     const grab = root.querySelector('.grab');
     // Touch: only the dot (a finger-sized area around it) drags, so a swipe
     // anywhere else on the dial scrolls the page. Mouse: the whole ring drags.
