@@ -53,6 +53,11 @@ boost_minutes: 60                            # optional, length of Boost / Turn 
 
 Shows whether the hot water is on, what the schedule is doing, and today's periods. **Boost** (outside a period) or **Turn off** (during one) starts the override timer; −30 / +30 and *Back to schedule* work as on the thermostat card. The card only starts the timer: an automation must switch the hot water to the opposite of the schedule while the timer runs.
 
+## House card
+
+\
+A two-storey house drawing with each floor's average temperature (climate entities use , sensors their state), coloured from blue (cold) to orange (warm), with a flame when any of that floor's thermostats is heating, and the outside temperature beside it.
+
 Reading and saving schedules uses `schedule/list` and `schedule/update`, which need an administrator account. For other users the thermostat card falls back to the schedule entity's attributes.
 
 ## Licence

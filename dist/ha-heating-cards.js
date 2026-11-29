@@ -1480,8 +1480,17 @@ const HW_CSS = `
  * and the outside temperature beside it.
  * ==================================================================== */
 
-// Cool blue (14 °C and below) to warm orange (24 °C and above).
-const tempHue = (t) => clamp(210 - ((t - 14) * 185) / 10, 25, 210);
+// Cold blue (15 °C and below), cool teal (18), warm amber (20-21), hot orange (24+).
+const HUE_STOPS = [[15, 215], [18, 182], [20, 50], [21.5, 36], [24, 16]];
+function tempHue(t) {
+  if (t <= HUE_STOPS[0][0]) return HUE_STOPS[0][1];
+  for (let i = 1; i < HUE_STOPS.length; i++) {
+    const [t1, h1] = HUE_STOPS[i];
+    const [t0, h0] = HUE_STOPS[i - 1];
+    if (t <= t1) return h0 + ((t - t0) * (h1 - h0)) / (t1 - t0);
+  }
+  return HUE_STOPS[HUE_STOPS.length - 1][1];
+}
 
 const WX = {
   sun: '<circle cx="0" cy="0" r="9"/><path d="M0-17v-5M0 17v5M-17 0h-5M17 0h5M-12-12l-3.5-3.5M12 12l3.5 3.5M-12 12l-3.5 3.5M12-12l3.5-3.5"/>',
