@@ -70,6 +70,23 @@ A two-storey house drawing with each floor's average temperature (climate entiti
 
 Reading and saving schedules uses `schedule/list` and `schedule/update`, which need an administrator account. For other users the thermostat card falls back to the schedule entity's attributes.
 
+## Attention badge
+
+A badge (not a card) for a view's badge row:
+
+```yaml
+type: custom:attention-badge
+kind: repairs        # or: discovered
+name: Repairs        # optional
+icon: mdi:wrench     # optional
+color: amber         # optional: a theme colour name, a var(...) or #hex
+```
+
+- `repairs` counts Home Assistant's open repairs (Settings → Repairs). When one of them asks for a restart, it reads "Restart needed".
+- `discovered` counts devices Home Assistant has found and is waiting for you to add (Settings → Devices & services).
+
+Tapping opens that page. The badge hides itself when the count is 0. Neither count is an entity, so the badge reads them over the websocket, which needs an administrator account; other users never see it.
+
 ## Licence
 
 MIT

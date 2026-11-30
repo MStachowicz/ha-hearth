@@ -9,13 +9,14 @@
  *                                   (or, with on_off: true, plain on/off periods).
  *   custom:heating-hot-water-card   Schedule-first hot water: on/off status, Boost /
  *                                   Turn off for a while, and the same countdown.
+ *   custom:attention-badge          A badge for repairs or devices waiting to be added.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.3.0';
+const HC_VERSION = '0.4.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1642,6 +1643,144 @@ const HOUSE_CSS = `
   .otemp { font-size: 32px; font-weight: 500; }
   .olbl { font-size: 11px; fill: var(--secondary-text-color); }
 `;
+
+/* ------------------------------------------------------------------ */
+/* Attention badge: Home Assistant repairs / devices waiting to be added */
+/* ------------------------------------------------------------------ */
+
+// Neither count is an entity, so a normal badge can't show them. This badge
+// reads them live over the websocket (admin users only) and hides itself at 0,
+// the same way a built-in badge with a visibility condition does.
+const ATTENTION_KINDS = {
+  repairs: { name: 'Repairs', icon: 'mdi:wrench-outline', color: 'amber', path: '/config/repairs' },
+  discovered: { name: 'New devices', icon: 'mdi:devices', color: 'blue', path: '/config/integrations/dashboard' },
+};
+// Config flows that aren't "found on the network, waiting to be added".
+const NOT_DISCOVERY = ['user', 'ignore', 'reauth', 'reconfigure', 'import'];
+
+class AttentionBadge extends HTMLElement {
+  constructor() {
+    super();
+    this.hidden = true; // until there's something to show
+    this.connectedWhileHidden = true; // hui-badge keeps us in the DOM, so the subscription survives
+    this._count = 0;
+    this._restart = false;
+  }
+
+  setConfig(config) {
+    if (!config || !ATTENTION_KINDS[config.kind]) throw new Error("attention-badge: kind must be 'repairs' or 'discovered'");
+    const changed = this._config && this._config.kind !== config.kind;
+    this._config = config;
+    if (changed) this._subscribe();
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._conn !== hass.connection) {
+      this._conn = hass.connection;
+      this._subscribe();
+    }
+  }
+
+  connectedCallback() {
+    if (this._hass && !this._unsub) this._subscribe();
+  }
+
+  disconnectedCallback() {
+    this._unsubscribe();
+  }
+
+  _unsubscribe() {
+    if (this._unsub) {
+      try { this._unsub(); } catch (e) { /* connection already gone */ }
+    }
+    this._unsub = null;
+  }
+
+  async _subscribe() {
+    this._unsubscribe();
+    const hass = this._hass;
+    if (!hass || !this._config) return;
+    if (!hass.user || !hass.user.is_admin) return this._set(0); // only admins can read these
+    const conn = hass.connection;
+    const token = (this._token = {});
+    try {
+      let unsub;
+      if (this._config.kind === 'discovered') {
+        const flows = new Map();
+        unsub = await conn.subscribeMessage((msgs) => {
+          for (const m of msgs) {
+            if (m.type === 'removed') flows.delete(m.flow_id);
+            else if (m.flow) flows.set(m.flow_id, m.flow);
+          }
+          const n = [...flows.values()].filter((f) => !NOT_DISCOVERY.includes(f.context && f.context.source)).length;
+          this._set(n);
+        }, { type: 'config_entries/flow/subscribe' });
+      } else {
+        const load = async () => {
+          const r = await conn.sendMessagePromise({ type: 'repairs/list_issues' });
+          const issues = (r.issues || []).filter((i) => !i.ignored);
+          this._restart = issues.some((i) => /restart/i.test(`${i.issue_id} ${i.translation_key || ''}`));
+          this._set(issues.length);
+        };
+        await load();
+        unsub = await conn.subscribeEvents(() => load().catch(() => {}), 'repairs_issue_registry_updated');
+      }
+      if (token !== this._token) unsub(); // superseded while we were waiting
+      else this._unsub = unsub;
+    } catch (e) {
+      this._set(0);
+    }
+  }
+
+  _set(n) {
+    this._count = n;
+    this._render();
+    const hide = !(n > 0);
+    if (this.hidden !== hide) {
+      this.hidden = hide;
+      this.dispatchEvent(new Event('badge-visibility-changed'));
+    }
+  }
+
+  _render() {
+    if (!this._config) return;
+    const kind = ATTENTION_KINDS[this._config.kind];
+    const restart = this._config.kind === 'repairs' && this._restart;
+    if (!this._badge) {
+      const root = this.attachShadow({ mode: 'open' });
+      this._badge = document.createElement('ha-badge');
+      this._badge.type = 'button';
+      this._badge.classList.add('active');
+      this._icon = document.createElement('ha-icon');
+      this._icon.slot = 'icon';
+      this._text = document.createElement('span');
+      this._badge.append(this._icon, this._text);
+      this._badge.addEventListener('click', () => navigate(this._config.path || ATTENTION_KINDS[this._config.kind].path));
+      root.append(this._badge);
+    }
+    const color = this._config.color || kind.color;
+    this._badge.style.setProperty('--badge-color', color.startsWith('#') || color.startsWith('var(') ? color : `var(--${color}-color)`);
+    this._badge.label = this._config.name || (restart ? 'Restart needed' : kind.name);
+    this._icon.icon = this._config.icon || (restart ? 'mdi:restart-alert' : kind.icon);
+    this._text.textContent = String(this._count);
+  }
+
+  static getStubConfig() {
+    return { kind: 'repairs' };
+  }
+}
+
+if (!customElements.get('attention-badge')) customElements.define('attention-badge', AttentionBadge);
+window.customBadges = window.customBadges || [];
+if (!window.customBadges.some((b) => b.type === 'attention-badge')) {
+  window.customBadges.push({
+    type: 'attention-badge',
+    name: 'Attention',
+    description: 'Shows Home Assistant repairs (e.g. restart needed) or devices waiting to be added; hidden when there are none.',
+  });
+}
 
 if (!customElements.get('heating-thermostat-card')) customElements.define('heating-thermostat-card', HeatingThermostatCard);
 if (!customElements.get('heating-house-card')) customElements.define('heating-house-card', HeatingHouseCard);
