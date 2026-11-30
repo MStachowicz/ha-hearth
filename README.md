@@ -38,9 +38,10 @@ Add `compact: true` for a small tile (half a section wide) to put on an overview
 - a mini dial with the room temperature in the middle and the target under it;
 - round − / + buttons on the two ends of the ring, which work like the full card's −/+ (a change off schedule starts the override and the tile shows *Manual* with an amber border);
 - the ring fills from cap to cap, so the lowest temperature colours only the − cap and the highest fills the + cap;
+- tapping the *Manual* chip ends the override (back to the schedule); an invisible area around the chip makes it easy to hit;
 - tapping anywhere else opens `schedule_path`.
 
-The hot water card takes `compact: true` too: an icon, one button (Boost / Turn off, or ending a running override) and a status line.
+The hot water card takes `compact: true` too: an icon, one button (Boost / Turn off, or ending a running override) and a status line; its *Manual* chip also ends the override.
 
 ## Schedule card
 
