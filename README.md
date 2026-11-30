@@ -29,6 +29,17 @@ adjust_script: script.heating_override_adjust        # optional, called with {ro
 room: bedroom                                        # optional, default: taken from the timer's entity id
 ```
 
+### Compact tile
+
+Add `compact: true` for a small tile (half a section wide) to put on an overview page:
+
+- a mini dial with the room temperature in the middle and the target under it;
+- round − / + buttons on the two ends of the ring, which work like the full card's −/+ (a change off schedule starts the override and the tile shows *Manual* with an amber border);
+- the ring fills from cap to cap, so the lowest temperature colours only the − cap and the highest fills the + cap;
+- tapping anywhere else opens `schedule_path`.
+
+The hot water card takes `compact: true` too: an icon, one button (Boost / Turn off, or ending a running override) and a status line.
+
 ## Schedule card
 
 ```yaml
