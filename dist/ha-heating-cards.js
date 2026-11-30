@@ -17,7 +17,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.5.0';
+const HC_VERSION = '0.5.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1490,18 +1490,17 @@ class HeatingHotWaterCard extends HTMLElement {
     if (!this._hass || !this._cfg || !this.shadowRoot) return;
     const s = this._hass.states[this._cfg.entity];
     const name = esc(this._cfg.name || (s && s.attributes.friendly_name) || 'Hot water');
-    if (!s || s.state === 'unavailable' || s.state === 'unknown') {
-      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${THERMO_CSS}${HW_CSS}</style>
-        <ha-card><div class="head"><div class="name">${name}</div></div>
-        <div class="muted">Hot water unavailable</div></ha-card>`;
-      return;
-    }
-    const on = ['on', 'heat'].includes(s.state);
+    // If the on/off entity is unavailable (e.g. the boiler controller's cloud is down),
+    // the schedule is still known, so keep showing it. Boost / Turn off only start
+    // the override timer, so they still work; the automation catches up later.
+    const offline = !s || s.state === 'unavailable' || s.state === 'unknown';
+    const on = !offline && ['on', 'heat'].includes(s.state);
     const ovr = this._overrideActive();
     const sn = this._schedNow();
 
     let chip;
     if (ovr) chip = `<div class="chip amber">${icon('hand')}Manual</div>`;
+    else if (offline) chip = `<div class="chip muted">${esc(this._cfg.offline_label || 'Offline')}</div>`;
     else if (on) chip = `<div class="chip heat">${icon('flame')}Heating</div>`;
     else chip = `<div class="chip muted">Off</div>`;
 
@@ -1535,7 +1534,7 @@ class HeatingHotWaterCard extends HTMLElement {
         <div class="head"><div class="name">${name}</div>${chip}</div>
         <div class="hero ${on ? 'on' : 'off'}">
           <div class="hw-ic">${icon(on ? 'flame' : 'drop')}</div>
-          <div class="hw-state">${on ? 'On' : 'Off'}</div>
+          <div class="hw-state">${offline ? 'Unknown' : on ? 'On' : 'Off'}</div>
           ${ovr && sn ? `<div class="sub">Schedule: ${sn.cur.on ? 'on' : 'off'}</div>` : ''}
         </div>
         ${lower}

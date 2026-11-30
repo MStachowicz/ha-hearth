@@ -49,7 +49,10 @@ override_timer: timer.hot_water_heating_override
 schedule_path: /dashboard-heating/hot-water-schedule   # optional
 name: Hot water                              # optional
 boost_minutes: 60                            # optional, length of Boost / Turn off
+offline_label: Offline                       # optional, chip text while the entity is unavailable
 ```
+
+If the on/off entity is unavailable, the card still shows the schedule, today's bar and Boost / Turn off (which only start the timer), with "Unknown" in place of On/Off.
 
 Shows whether the hot water is on, what the schedule is doing, and today's periods. **Boost** (outside a period) or **Turn off** (during one) starts the override timer; −30 / +30 and *Back to schedule* work as on the thermostat card. The card only starts the timer: an automation must switch the hot water to the opposite of the schedule while the timer runs.
 
