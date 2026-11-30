@@ -20,7 +20,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.6.0';
+const HC_VERSION = '0.6.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -481,16 +481,39 @@ class HeatingThermostatCard extends HTMLElement {
         const st = stateAt(this._days, fin);
         back = st.on ? ` (${deg(st.t)})` : ' (off)';
       }
+      // "Until hh:mm": stretch the override to the schedule's next change.
+      let until = '';
+      const nx = sn && sn.next ? sn.next.at : null;
+      this._untilAt = null;
+      if (nx && nx - Date.now() > 60000) {
+        this._untilAt = nx;
+        const done = fin.getTime() >= nx.getTime() - 60000;
+        const now = new Date();
+        const dayDiff = Math.round(
+          (new Date(nx.getFullYear(), nx.getMonth(), nx.getDate()) - new Date(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000
+        );
+        const day = dayDiff === 0 ? '' : `<small>${dayDiff === 1 ? 'tomorrow' : SHORT[dayIdx(nx)]}</small>`;
+        until = `<button class="ob until ${done ? 'done' : ''}" data-act="until" ${done ? 'aria-disabled="true"' : ''}
+          title="Keep this setting until the schedule's next change"><span>Until ${clock(nx)}</span>${day}</button>`;
+      }
+      const btns = until
+        ? `<div class="ovr-btns">
+             <button class="ob" data-act="minus30">−30 min</button>
+             <button class="ob" data-act="plus30">+30 min</button>
+             ${until}
+           </div>
+           <div class="ovr-btns"><button class="ob main" data-act="end">Back to schedule</button></div>`
+        : `<div class="ovr-btns">
+             <button class="ob" data-act="minus30">−30 min</button>
+             <button class="ob" data-act="plus30">+30 min</button>
+             <button class="ob main" data-act="end">Back to schedule</button>
+           </div>`;
       lower = `
         <div class="ovr">
           <div class="ovr-row"><div class="ovr-lbl">${icon('timer')}Back to schedule in</div><div class="ovr-left">${left}</div></div>
           <div class="bar"><div style="width:${clamp((rem / durMs) * 100, 0, 100).toFixed(1)}%"></div></div>
           <div class="ovr-txt">At ${clock(fin)} the room returns to its ${esc(schedWord(modeOf(this._hass, this._cfg)).replace('On schedule', 'schedule'))}${back}.</div>
-          <div class="ovr-btns">
-            <button class="ob" data-act="minus30">−30 min</button>
-            <button class="ob" data-act="plus30">+30 min</button>
-            <button class="ob main" data-act="end">Back to schedule</button>
-          </div>
+          ${btns}
         </div>`;
     } else {
       lower = `<div class="status">${this._statusLine(sn)}</div>`;
@@ -813,6 +836,15 @@ class HeatingThermostatCard extends HTMLElement {
       this._hass.callService('timer', 'finish', { entity_id: timer });
       return;
     }
+    if (act === 'until') {
+      // Restart the override timer so it ends exactly at the schedule's next change.
+      const at = this._untilAt;
+      if (!at || this._overrideEnd().getTime() >= at.getTime() - 60000) return;
+      const secs = Math.round((at.getTime() - Date.now()) / 1000);
+      if (secs <= 60) return;
+      this._hass.callService('timer', 'start', { entity_id: timer, duration: secs });
+      return;
+    }
     const [domain, service] = this._cfg.adjust_script.split('.');
     this._hass.callService(domain, service, { room: this._room, minutes: act === 'plus30' ? 30 : -30 });
   }
@@ -865,6 +897,9 @@ const THERMO_CSS = `
   .ovr-btns { display: flex; gap: 8px; }
   .ob { flex: 1; height: 44px; border-radius: 10px; border: 1px solid color-mix(in srgb, var(--hc-amber) 45%, transparent); background: transparent; font-weight: 500; font-size: 14px; }
   .ob.main { flex: 1.6; border: 0; background: var(--hc-amber); color: #1c1d20; }
+  .ob.until { flex: 1.25; border-style: dashed; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.15; white-space: nowrap; padding: 0 4px; }
+  .ob.until small { font-size: 11px; font-weight: 400; color: var(--secondary-text-color); }
+  .ob.until.done { border-style: solid; border-color: var(--hc-amber); color: var(--hc-amber); cursor: default; }
   .strip { display: flex; flex-direction: column; gap: 6px; background: var(--hc-panel); border-radius: 12px; padding: 12px; margin-top: 2px; }
   .strip.link { cursor: pointer; }
   .strip-head { display: flex; justify-content: space-between; font-size: 13px; }
