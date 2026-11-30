@@ -1854,10 +1854,10 @@ class HeatingModeCard extends HTMLElement {
     const ic = { Home: 'home', Away: 'away', Holiday: 'plane' }[mode] || 'home';
     const showHol = this._holOpen || mode === 'Holiday';
     if (showHol && !this._draft) this._draft = this._defaultDraft();
-    const btns = MODE_ORDER.map(
-      (m) =>
-        `<button class="mb ${m === mode ? 'on' : ''}" data-m="${m}" aria-pressed="${m === mode}" style="--mc:${modeColor(m)}">${m}</button>`
-    ).join('');
+    const btns = MODE_ORDER.map((m) => {
+      const pend = m === 'Holiday' && this._holOpen && mode !== 'Holiday'; // picking a return time
+      return `<button class="mb ${m === mode ? 'on' : ''} ${pend ? 'pend' : ''}" data-m="${m}" aria-pressed="${m === mode}" style="--mc:${modeColor(m)}">${m}</button>`;
+    }).join('');
     let hol = '';
     if (showHol && this._cfg.holiday_until) {
       const d = this._draft;
@@ -1973,6 +1973,7 @@ const MODE_CSS = `
   .mbtns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .mb { height: 40px; border-radius: 20px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; color: var(--secondary-text-color); }
   .mb.on { border-color: var(--mc); color: var(--mc); background: color-mix(in srgb, var(--mc) 14%, transparent); font-weight: 500; }
+  .mb.pend { border: 1px dashed var(--mc); color: var(--mc); }
   .hol { display: flex; flex-direction: column; gap: 8px; background: var(--hc-panel); border-radius: 12px; padding: 12px; }
   .hrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
   .hrow input { font: inherit; color: var(--primary-text-color); background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--hc-line); border-radius: 8px; height: 36px; padding: 0 8px; color-scheme: light dark; }

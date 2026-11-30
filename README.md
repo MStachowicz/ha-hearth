@@ -53,6 +53,32 @@ boost_minutes: 60                            # optional, length of Boost / Turn 
 
 Shows whether the hot water is on, what the schedule is doing, and today's periods. **Boost** (outside a period) or **Turn off** (during one) starts the override timer; −30 / +30 and *Back to schedule* work as on the thermostat card. The card only starts the timer: an automation must switch the hot water to the opposite of the schedule while the timer runs.
 
+## Heating modes (Home / Away / Holiday)
+
+Optional. Give each room (and the hot water) one schedule per mode, and keep the mode in an `input_select` whose options are `Home`, `Away` and `Holiday`. Add these to the thermostat, hot water and schedule cards:
+
+```yaml
+mode_entity: input_select.heating_mode
+schedule: schedule.bedroom_heating                 # the Home schedule
+schedules:
+  Away: schedule.bedroom_heating_away
+  Holiday: schedule.bedroom_heating_holiday
+```
+
+- The thermostat and hot water cards use the current mode's schedule for the status line and today's bar, which is labelled "Home schedule", "Away schedule" or "Holiday schedule".
+- The schedule card shows Home / Away / Holiday tabs. It opens on the mode in use (marked with a dot) and a banner says which schedule you're editing.
+
+The mode card shows the current mode and changes it:
+
+```yaml
+type: custom:heating-mode-card
+entity: input_select.heating_mode
+holiday_until: input_datetime.heating_holiday_until   # date and time helper: Holiday asks when you'll be back
+presence: zone.home                                   # optional: "Nobody's home" note while it's Home
+```
+
+As with the rest of the cards, the logic lives in automations: following the current mode's schedule, ending overrides when the mode changes, switching Home / Away from presence, and ending Holiday at the return time.
+
 ## House card
 
 ```yaml
