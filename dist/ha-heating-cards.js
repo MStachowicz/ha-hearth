@@ -16,7 +16,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.4.0';
+const HC_VERSION = '0.4.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1661,7 +1661,6 @@ const NOT_DISCOVERY = ['user', 'ignore', 'reauth', 'reconfigure', 'import'];
 class AttentionBadge extends HTMLElement {
   constructor() {
     super();
-    this.hidden = true; // until there's something to show
     this.connectedWhileHidden = true; // hui-badge keeps us in the DOM, so the subscription survives
     this._count = 0;
     this._restart = false;
@@ -1669,6 +1668,9 @@ class AttentionBadge extends HTMLElement {
 
   setConfig(config) {
     if (!config || !ATTENTION_KINDS[config.kind]) throw new Error("attention-badge: kind must be 'repairs' or 'discovered'");
+    // Hidden until there's something to show. Not in the constructor: a custom
+    // element made with createElement may not set attributes there.
+    if (!this._config) this.hidden = true;
     const changed = this._config && this._config.kind !== config.kind;
     this._config = config;
     if (changed) this._subscribe();
