@@ -9,6 +9,7 @@
  *                                   (or, with on_off: true, plain on/off periods).
  *   custom:heating-hot-water-card   Schedule-first hot water: on/off status, Boost /
  *                                   Turn off for a while, and the same countdown.
+ *   custom:heating-mode-card        Home / Away / Holiday, with a return time for Holiday.
  *   custom:attention-badge          A badge for repairs or devices waiting to be added.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
@@ -16,7 +17,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.4.1';
+const HC_VERSION = '0.5.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -120,8 +121,32 @@ function nextChange(days, now) {
   return null;
 }
 
+/* ---------- heating modes (Home / Away / Holiday) ---------- */
+
+// With `mode_entity` (an input_select whose options are mode names) and
+// `schedules: { Away: schedule.x_away, Holiday: schedule.x_holiday }`, a card uses
+// the schedule of the current mode; `schedule` is the Home one. Without them a
+// card works exactly as before.
+const MODE_ORDER = ['Home', 'Away', 'Holiday'];
+const MODE_COLOR = { Home: 'var(--success-color, #43a047)', Away: 'var(--info-color, #039be5)', Holiday: '#9575cd' };
+const modeColor = (m) => MODE_COLOR[m] || 'var(--primary-color, #03a9f4)';
+
+function modeOf(hass, cfg) {
+  const s = cfg.mode_entity && hass && hass.states[cfg.mode_entity];
+  return s && !['unavailable', 'unknown'].includes(s.state) ? s.state : null;
+}
+function scheduleFor(cfg, mode) {
+  if (mode && cfg.schedules && cfg.schedules[mode]) return cfg.schedules[mode];
+  return cfg.schedule;
+}
+function activeSchedule(hass, cfg) {
+  return scheduleFor(cfg, modeOf(hass, cfg));
+}
+// "Home schedule" etc. when modes are in use, otherwise "On schedule".
+const schedWord = (mode) => (mode ? `${mode} schedule` : 'On schedule');
+
 // Today's schedule as a bar (shared by the thermostat and hot water cards).
-function stripHtml(days, overrideEnd, link, temps) {
+function stripHtml(days, overrideEnd, link, temps, mode) {
   if (!days) return '';
   const blocks = days[dayIdx(new Date())];
   const now = new Date();
@@ -144,7 +169,7 @@ function stripHtml(days, overrideEnd, link, temps) {
   }
   return `
     <div class="strip ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''}>
-      <div class="strip-head"><span class="muted">Today</span>${link ? `<span class="go">Schedule${icon('chev')}</span>` : ''}</div>
+      <div class="strip-head"><span class="muted">Today${mode ? ` · <span class="mtag" style="color:${modeColor(mode)}">${esc(mode)} schedule</span>` : ''}</span>${link ? `<span class="go">${mode ? 'Edit' : 'Schedule'}${icon('chev')}</span>` : ''}</div>
       ${temps ? `<div class="lbls">${labels}</div>` : ''}
       <div class="bar2">${segs}${ov}<div class="nowm" style="left:${pc(nowM)}%"></div></div>
       <div class="ticks"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
@@ -188,6 +213,9 @@ const ICON = {
   timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
+  home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
+  away: '<path d="M13 4H6v16h7"/><path d="M16 8l4 4-4 4M20 12H10"/>',
+  plane: '<path d="M2 16l20-8-6 12-3-5-5-2z"/><path d="M13 15l9-7"/>',
 };
 const icon = (name, cls = 'i') =>
   `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICON[name]}</svg>`;
@@ -232,13 +260,17 @@ class HeatingThermostatCard extends HTMLElement {
     const old = this._hass;
     this._hass = hass;
     const c = this._cfg;
-    const ids = [c.entity, c.schedule, c.override_timer];
-    if (old && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
+    const sid = activeSchedule(hass, c);
+    const sidChanged = sid !== this._schedId;
+    this._schedId = sid;
+    const ids = [c.entity, sid, c.override_timer, c.mode_entity];
+    if (old && !sidChanged && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
     this._settlePending();
-    const sch = c.schedule && hass.states[c.schedule];
+    const sch = sid && hass.states[sid];
     const stamp = sch && sch.last_updated;
-    if (c.schedule && (stamp !== this._schedStamp || !this._days)) {
+    if (sid && (sidChanged || stamp !== this._schedStamp || !this._days)) {
       this._schedStamp = stamp;
+      if (sidChanged) this._days = null;
       this._loadSchedule(!!old);
     }
     if (!this._dragging) this._render();
@@ -253,7 +285,7 @@ class HeatingThermostatCard extends HTMLElement {
         this._render();
       }
     }, 15000);
-    this._onList = () => this._cfg && this._cfg.schedule && this._hass && this._loadSchedule(false);
+    this._onList = () => this._schedId && this._hass && this._loadSchedule(false);
     store.listeners.add(this._onList);
   }
 
@@ -271,12 +303,15 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   async _loadSchedule(force) {
+    const sid = this._schedId;
+    let days = null;
     try {
-      const item = await scheduleItem(this._hass, this._cfg.schedule, force);
-      this._days = toDays(item);
+      days = toDays(await scheduleItem(this._hass, sid, force));
     } catch (e) {
-      this._days = null; // non-admin users: fall back to the entity's attributes
+      days = null; // non-admin users: fall back to the entity's attributes
     }
+    if (sid !== this._schedId) return; // the mode changed while loading
+    this._days = days;
     if (!this._dragging) this._render();
   }
 
@@ -364,7 +399,7 @@ class HeatingThermostatCard extends HTMLElement {
     if (this._days) {
       return { cur: stateAt(this._days, now), next: nextChange(this._days, now) };
     }
-    const s = this._cfg.schedule && this._hass.states[this._cfg.schedule];
+    const s = this._schedId && this._hass.states[this._schedId];
     if (!s) return null;
     const ne = s.attributes.next_event ? new Date(s.attributes.next_event) : null;
     return {
@@ -376,13 +411,14 @@ class HeatingThermostatCard extends HTMLElement {
   _statusLine(sn) {
     if (!sn) return '';
     const now = new Date();
+    const w = schedWord(modeOf(this._hass, this._cfg));
     const then = (st) => (!st ? '' : st.on ? `, then ${deg(st.t)}` : ', then off');
     if (sn.cur.on) {
-      if (!sn.next) return `On schedule: <b>${deg(sn.cur.t)}</b>`;
-      return `On schedule: <b>${deg(sn.cur.t)} until ${when(sn.next.at, now)}</b>${then(sn.next.state)}`;
+      if (!sn.next) return `${w}: <b>${deg(sn.cur.t)}</b>`;
+      return `${w}: <b>${deg(sn.cur.t)} until ${when(sn.next.at, now)}</b>${then(sn.next.state)}`;
     }
-    if (!sn.next) return 'No heating scheduled';
-    return `On schedule: off until <b>${when(sn.next.at, now)}</b>${then(sn.next.state)}`;
+    if (!sn.next) return modeOf(this._hass, this._cfg) ? `${w}: <b>off</b>` : 'No heating scheduled';
+    return `${w}: off until <b>${when(sn.next.at, now)}</b>${then(sn.next.state)}`;
   }
 
   /* render */
@@ -445,7 +481,7 @@ class HeatingThermostatCard extends HTMLElement {
         <div class="ovr">
           <div class="ovr-row"><div class="ovr-lbl">${icon('timer')}Back to schedule in</div><div class="ovr-left">${left}</div></div>
           <div class="bar"><div style="width:${clamp((rem / durMs) * 100, 0, 100).toFixed(1)}%"></div></div>
-          <div class="ovr-txt">At ${clock(fin)} the room returns to its schedule${back}.</div>
+          <div class="ovr-txt">At ${clock(fin)} the room returns to its ${esc(schedWord(modeOf(this._hass, this._cfg)).replace('On schedule', 'schedule'))}${back}.</div>
           <div class="ovr-btns">
             <button class="ob" data-act="minus30">−30 min</button>
             <button class="ob" data-act="plus30">+30 min</button>
@@ -490,7 +526,7 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   _strip(overrideEnd) {
-    return stripHtml(this._days, overrideEnd, this._cfg.schedule_path, true);
+    return stripHtml(this._days, overrideEnd, this._cfg.schedule_path, true, modeOf(this._hass, this._cfg));
   }
 
   _updateDial(idx) {
@@ -761,26 +797,67 @@ class HeatingScheduleCard extends HTMLElement {
     this._cfg = { ...config };
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._item = null;
+    this._tab = null;
     if (this._hass) this._load(false);
+  }
+
+  // Home / Away / Holiday tabs, when `schedules` is set.
+  _tabs() {
+    const s = this._cfg.schedules;
+    return s ? MODE_ORDER.filter((m) => m === 'Home' || s[m]) : [];
+  }
+  _currentMode() {
+    return modeOf(this._hass, this._cfg);
+  }
+  _resetTab() {
+    const tabs = this._tabs();
+    const m = this._currentMode();
+    this._tab = tabs.length ? (tabs.includes(m) ? m : 'Home') : null;
+  }
+  _sid() {
+    return this._tab ? scheduleFor(this._cfg, this._tab) : this._cfg.schedule;
   }
 
   set hass(hass) {
     const first = !this._hass;
     this._hass = hass;
-    const s = hass.states[this._cfg.schedule];
+    if (first) this._resetTab();
+    const s = hass.states[this._sid()];
     const stamp = s && s.last_updated;
+    const mode = this._currentMode();
     if (first) {
       this._stamp = stamp;
+      this._modeSeen = mode;
       this._load(false);
-    } else if (stamp !== this._stamp) {
+      return;
+    }
+    if (stamp !== this._stamp) {
       this._stamp = stamp;
-      if (!this._dirty && !this._drag && this._open == null) this._load(true);
+      if (!this._dirty && !this._drag && this._open == null) return this._load(true);
+    }
+    if (mode !== this._modeSeen) {
+      this._modeSeen = mode;
+      if (!this._drag && this._open == null) this._render(); // "in use now" may have moved
     }
   }
 
   connectedCallback() {
-    // pick up changes made elsewhere each time the editor is opened
-    if (this._hass && this._cfg && !this._dirty && !this._saving) this._load(true);
+    // each time the editor is opened: show the schedule in use, and pick up changes made elsewhere
+    if (this._hass && this._cfg && !this._dirty && !this._saving) {
+      this._resetTab();
+      this._load(true);
+    }
+  }
+
+  _switchTab(tab) {
+    if (tab === this._tab) return;
+    if (this._dirty && !confirm(`Discard your unsaved changes to the ${this._tab} schedule?`)) return;
+    this._tab = tab;
+    this._note = '';
+    this._dirty = false;
+    const s = this._hass.states[this._sid()];
+    this._stamp = s && s.last_updated;
+    this._load(true);
   }
 
   getCardSize() {
@@ -792,16 +869,20 @@ class HeatingScheduleCard extends HTMLElement {
   }
 
   async _load(force) {
+    const sid = this._sid();
+    let item = null;
+    let err = null;
     try {
-      this._item = await scheduleItem(this._hass, this._cfg.schedule, force);
-      this._err = null;
+      item = await scheduleItem(this._hass, sid, force);
     } catch (e) {
-      this._item = null;
-      this._err =
+      err =
         e && e.code === 'unauthorized'
           ? 'Only Home Assistant administrators can change heating schedules.'
           : `Couldn't load the schedule: ${(e && e.message) || e}`;
     }
+    if (sid !== this._sid()) return; // another tab was picked while loading
+    this._item = item;
+    this._err = err;
     if (this._item) {
       this._days = toDays(this._item);
       this._dirty = false;
@@ -906,12 +987,29 @@ class HeatingScheduleCard extends HTMLElement {
     const hours = [0, 3, 6, 9, 12, 15, 18, 21, 24]
       .map((h) => `<span style="top:${((h / 24) * 100).toFixed(3)}%">${pad(h)}</span>`)
       .join('');
+    let modeHtml = '';
+    if (this._tab) {
+      const cur = this._currentMode();
+      const tabs = this._tabs()
+        .map(
+          (m) =>
+            `<button class="mt ${m === this._tab ? 'on' : ''}" data-tab="${m}" aria-pressed="${m === this._tab}" style="--mc:${modeColor(m)}">${m}${m === cur ? '<span class="dot"></span>' : ''}</button>`
+        )
+        .join('');
+      const inUse = this._tab === cur;
+      modeHtml = `
+        <div class="mtabs">${tabs}</div>
+        <div class="mbanner" style="--mc:${modeColor(this._tab)}">Editing the <b>${this._tab} schedule</b> · ${
+          inUse ? 'in use now' : `used when the heating is set to ${this._tab}`
+        }</div>`;
+    }
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${SCHED_CSS}</style>
       <ha-card>
         <div class="top">
           <div class="title">${title}</div>
           <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'Saving…' : 'Save'}</button>
         </div>
+        ${modeHtml}
         <div class="segs">${segs}</div>
         ${chips ? `<div class="chips ${this._mode === 'each' ? 'days' : ''}">${chips}</div>` : ''}
         ${this._note ? `<div class="note">${esc(this._note)}</div>` : ''}
@@ -932,6 +1030,7 @@ class HeatingScheduleCard extends HTMLElement {
   _wire() {
     const r = this.shadowRoot;
     r.querySelectorAll('.sg').forEach((b) => b.addEventListener('click', () => this._setMode(b.dataset.mode)));
+    r.querySelectorAll('.mt').forEach((b) => b.addEventListener('click', () => this._switchTab(b.dataset.tab)));
     r.querySelectorAll('.chip').forEach((b) =>
       b.addEventListener('click', () => {
         this._sel = this._mode === 'each' ? Number(b.dataset.sel) : b.dataset.sel;
@@ -1179,7 +1278,7 @@ class HeatingScheduleCard extends HTMLElement {
       this._saving = false;
       this._note = 'Saved.';
       const keep = { mode: this._mode, sel: this._sel };
-      this._item = await scheduleItem(this._hass, this._cfg.schedule, true);
+      this._item = await scheduleItem(this._hass, this._sid(), true);
       this._days = toDays(this._item);
       this._dirty = false;
       this._detectMode();
@@ -1199,6 +1298,12 @@ const SCHED_CSS = `
   .top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
   .title { font-size: 18px; font-weight: 500; }
   .save, .save2 { height: 36px; padding: 0 18px; border-radius: 18px; border: 0; background: var(--hc-heat); color: var(--hc-on-heat); font-weight: 500; font-size: 14px; }
+  .mtabs { display: flex; gap: 6px; }
+  .mt { flex: 1; height: 38px; border-radius: 19px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; color: var(--secondary-text-color); display: flex; align-items: center; justify-content: center; gap: 6px; }
+  .mt.on { border-color: var(--mc); color: var(--mc); background: color-mix(in srgb, var(--mc) 14%, transparent); font-weight: 500; }
+  .mt .dot { width: 7px; height: 7px; border-radius: 4px; background: var(--mc); }
+  .mbanner { font-size: 13px; border-radius: 0 10px 10px 0; padding: 8px 12px; background: color-mix(in srgb, var(--mc) 14%, transparent); border-left: 3px solid var(--mc); }
+  .mbanner b { color: var(--mc); font-weight: 500; }
   .segs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); background: var(--hc-panel); border-radius: 12px; padding: 4px; gap: 4px; }
   .sg { height: 36px; border: 0; border-radius: 9px; background: transparent; font-size: 13px; color: var(--secondary-text-color); }
   .sg.on { background: var(--ha-card-background, var(--card-background-color)); color: var(--primary-text-color); font-weight: 500; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
@@ -1275,12 +1380,16 @@ class HeatingHotWaterCard extends HTMLElement {
     const old = this._hass;
     this._hass = hass;
     const c = this._cfg;
-    const ids = [c.entity, c.schedule, c.override_timer];
-    if (old && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
-    const sch = c.schedule && hass.states[c.schedule];
+    const sid = activeSchedule(hass, c);
+    const sidChanged = sid !== this._schedId;
+    this._schedId = sid;
+    const ids = [c.entity, sid, c.override_timer, c.mode_entity];
+    if (old && !sidChanged && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
+    const sch = sid && hass.states[sid];
     const stamp = sch && sch.last_updated;
-    if (c.schedule && (stamp !== this._schedStamp || !this._days)) {
+    if (sid && (sidChanged || stamp !== this._schedStamp || !this._days)) {
       this._schedStamp = stamp;
+      if (sidChanged) this._days = null;
       this._loadSchedule(!!old);
     }
     this._render();
@@ -1295,7 +1404,7 @@ class HeatingHotWaterCard extends HTMLElement {
         this._render();
       }
     }, 15000);
-    this._onList = () => this._cfg && this._cfg.schedule && this._hass && this._loadSchedule(false);
+    this._onList = () => this._schedId && this._hass && this._loadSchedule(false);
     store.listeners.add(this._onList);
   }
 
@@ -1313,11 +1422,15 @@ class HeatingHotWaterCard extends HTMLElement {
   }
 
   async _loadSchedule(force) {
+    const sid = this._schedId;
+    let days = null;
     try {
-      this._days = toDays(await scheduleItem(this._hass, this._cfg.schedule, force));
+      days = toDays(await scheduleItem(this._hass, sid, force));
     } catch (e) {
-      this._days = null; // non-admin users: fall back to the entity's attributes
+      days = null; // non-admin users: fall back to the entity's attributes
     }
+    if (sid !== this._schedId) return; // the mode changed while loading
+    this._days = days;
     this._render();
   }
 
@@ -1352,7 +1465,7 @@ class HeatingHotWaterCard extends HTMLElement {
   _schedNow() {
     const now = new Date();
     if (this._days) return { cur: stateAt(this._days, now), next: nextChange(this._days, now) };
-    const s = this._cfg.schedule && this._hass.states[this._cfg.schedule];
+    const s = this._schedId && this._hass.states[this._schedId];
     if (!s) return null;
     const ne = s.attributes.next_event ? new Date(s.attributes.next_event) : null;
     return { cur: { on: s.state === 'on' }, next: ne ? { at: ne, state: { on: s.state !== 'on' } } : null };
@@ -1361,8 +1474,11 @@ class HeatingHotWaterCard extends HTMLElement {
   _statusLine(sn) {
     if (!sn) return '';
     const now = new Date();
-    if (sn.cur.on) return sn.next ? `On schedule: <b>on until ${when(sn.next.at, now)}</b>` : 'On schedule: <b>on</b>';
-    return sn.next ? `On schedule: off until <b>${when(sn.next.at, now)}</b>` : 'No hot water scheduled';
+    const mode = modeOf(this._hass, this._cfg);
+    const w = schedWord(mode);
+    if (sn.cur.on) return sn.next ? `${w}: <b>on until ${when(sn.next.at, now)}</b>` : `${w}: <b>on</b>`;
+    if (sn.next) return `${w}: off until <b>${when(sn.next.at, now)}</b>`;
+    return mode ? `${w}: <b>off</b>` : 'No hot water scheduled';
   }
 
   _durText() {
@@ -1400,7 +1516,7 @@ class HeatingHotWaterCard extends HTMLElement {
         <div class="ovr">
           <div class="ovr-row"><div class="ovr-lbl">${icon('timer')}Back to schedule in</div><div class="ovr-left">${left}</div></div>
           <div class="bar"><div style="width:${clamp((rem / this._overrideDurMs()) * 100, 0, 100).toFixed(1)}%"></div></div>
-          <div class="ovr-txt">At ${clock(fin)} the hot water returns to its schedule${back}.</div>
+          <div class="ovr-txt">At ${clock(fin)} the hot water returns to its ${esc(schedWord(modeOf(this._hass, this._cfg)).replace('On schedule', 'schedule'))}${back}.</div>
           <div class="ovr-btns">
             <button class="ob" data-act="minus30">−30 min</button>
             <button class="ob" data-act="plus30">+30 min</button>
@@ -1423,7 +1539,7 @@ class HeatingHotWaterCard extends HTMLElement {
           ${ovr && sn ? `<div class="sub">Schedule: ${sn.cur.on ? 'on' : 'off'}</div>` : ''}
         </div>
         ${lower}
-        ${stripHtml(this._days, ovr ? this._overrideEnd() : null, this._cfg.schedule_path, false)}
+        ${stripHtml(this._days, ovr ? this._overrideEnd() : null, this._cfg.schedule_path, false, modeOf(this._hass, this._cfg))}
       </ha-card>`;
     this._wire();
   }
@@ -1643,6 +1759,240 @@ const HOUSE_CSS = `
   .otemp { font-size: 32px; font-weight: 500; }
   .olbl { font-size: 11px; fill: var(--secondary-text-color); }
 `;
+
+/* ======================================================================
+ * Mode card: Home / Away / Holiday, with a return time for Holiday
+ * ==================================================================== */
+
+const MONTH = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const longWhen = (d) => `${SHORT[dayIdx(d)]} ${d.getDate()} ${MONTH[d.getMonth()]} at ${clock(d)}`;
+const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+
+class HeatingModeCard extends HTMLElement {
+  static getStubConfig() {
+    return { entity: 'input_select.heating_mode', holiday_until: 'input_datetime.heating_holiday_until' };
+  }
+
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error('Set "entity" to the heating mode input_select');
+    this._cfg = { ...config };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    const c = this._cfg;
+    const ids = [c.entity, c.holiday_until, c.presence];
+    if (old && !ids.some((id) => id && old.states[id] !== hass.states[id])) return;
+    if (old && old.states[c.entity] && hass.states[c.entity] && old.states[c.entity].state !== hass.states[c.entity].state) {
+      this._holOpen = false; // the mode changed: close the holiday picker
+      this._draft = null;
+    }
+    this._render();
+  }
+
+  connectedCallback() {
+    this._tick = setInterval(() => this._hass && !this._holOpen && this._render(), 60000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+  }
+
+  getCardSize() {
+    return 3;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  _mode() {
+    const s = this._hass.states[this._cfg.entity];
+    return s ? s.state : null;
+  }
+
+  _until() {
+    const s = this._cfg.holiday_until && this._hass.states[this._cfg.holiday_until];
+    if (!s || !s.attributes.has_date) return null;
+    const a = s.attributes;
+    if (a.timestamp) return new Date(a.timestamp * 1000);
+    const d = new Date(String(s.state).replace(' ', 'T'));
+    return isNaN(d) ? null : d;
+  }
+
+  _defaultDraft() {
+    const u = this._until();
+    if (u && u > new Date()) return { date: ymd(u), time: clock(u) };
+    const t = new Date();
+    t.setDate(t.getDate() + 1);
+    return { date: ymd(t), time: '12:00' };
+  }
+
+  _subtitle(mode) {
+    const s = this._hass.states[this._cfg.entity];
+    if (mode === 'Away') {
+      const since = s ? new Date(s.last_changed) : null;
+      return `${since ? `Since ${when(since, new Date())}. ` : ''}Rooms follow their Away schedules until someone comes home.`;
+    }
+    if (mode === 'Holiday') {
+      const u = this._until();
+      return `Heating and hot water follow their Holiday schedules.${u ? ` Back to Home on ${longWhen(u)}.` : ''}`;
+    }
+    const p = this._cfg.presence && this._hass.states[this._cfg.presence];
+    if (p && p.state === '0') return "Nobody's home, but the heating is staying on its Home schedules.";
+    return 'Rooms and hot water follow their Home schedules.';
+  }
+
+  _render() {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const mode = this._mode();
+    const known = MODE_ORDER.includes(mode);
+    const mc = modeColor(known ? mode : null);
+    const ic = { Home: 'home', Away: 'away', Holiday: 'plane' }[mode] || 'home';
+    const showHol = this._holOpen || mode === 'Holiday';
+    if (showHol && !this._draft) this._draft = this._defaultDraft();
+    const btns = MODE_ORDER.map(
+      (m) =>
+        `<button class="mb ${m === mode ? 'on' : ''}" data-m="${m}" aria-pressed="${m === mode}" style="--mc:${modeColor(m)}">${m}</button>`
+    ).join('');
+    let hol = '';
+    if (showHol && this._cfg.holiday_until) {
+      const d = this._draft;
+      hol = `
+        <div class="hol">
+          <div class="hrow"><span class="muted">Back home</span>
+            <input type="date" class="hd" value="${esc(d.date)}">
+            <input type="time" class="ht" value="${esc(d.time)}" step="900">
+          </div>
+          <div class="hhint muted">The heating and hot water switch back to Home at this time, so set it a few hours before you're due back.</div>
+          ${this._err ? `<div class="herr">${esc(this._err)}</div>` : ''}
+          <div class="hbtns">
+            ${mode === 'Holiday' ? '' : '<button class="hc">Cancel</button>'}
+            <button class="hs">${mode === 'Holiday' ? 'Change return time' : 'Start holiday'}</button>
+          </div>
+        </div>`;
+    }
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MODE_CSS}</style>
+      <ha-card style="--mc:${mc}">
+        <div class="mrow">
+          <div class="mic">${icon(ic, 'i big')}</div>
+          <div class="mtext">
+            <div class="mname">${esc(known ? mode : mode || 'Unavailable')}</div>
+            <div class="msub muted">${known ? esc(this._subtitle(mode)) : ''}</div>
+          </div>
+        </div>
+        <div class="mbtns">${btns}</div>
+        ${hol}
+      </ha-card>`;
+    this._wire();
+  }
+
+  _wire() {
+    const r = this.shadowRoot;
+    r.querySelectorAll('.mb').forEach((b) => b.addEventListener('click', () => this._pick(b.dataset.m)));
+    const hd = r.querySelector('.hd');
+    const ht = r.querySelector('.ht');
+    if (hd) hd.addEventListener('input', () => ((this._draft.date = hd.value), this._clearErr()));
+    if (ht) ht.addEventListener('input', () => ((this._draft.time = ht.value), this._clearErr()));
+    const hc = r.querySelector('.hc');
+    if (hc) hc.addEventListener('click', () => ((this._holOpen = false), (this._draft = null), (this._err = null), this._render()));
+    const hs = r.querySelector('.hs');
+    if (hs) hs.addEventListener('click', () => this._startHoliday());
+  }
+
+  _clearErr() {
+    if (!this._err) return;
+    this._err = null;
+    const e = this.shadowRoot.querySelector('.herr');
+    if (e) e.remove();
+  }
+
+  _pick(m) {
+    const mode = this._mode();
+    if (m === 'Holiday') {
+      if (mode === 'Holiday' || !this._cfg.holiday_until) {
+        if (mode !== 'Holiday') this._select('Holiday');
+        return;
+      }
+      this._holOpen = true;
+      this._draft = this._defaultDraft();
+      this._err = null;
+      this._render();
+      return;
+    }
+    this._holOpen = false;
+    this._draft = null;
+    this._err = null;
+    if (m !== mode) this._select(m);
+    else this._render();
+  }
+
+  _select(option) {
+    return this._hass.callService('input_select', 'select_option', { entity_id: this._cfg.entity, option }).catch((err) => {
+      alert(`Couldn't change the heating mode: ${err.message || err}`);
+    });
+  }
+
+  async _startHoliday() {
+    const d = this._draft;
+    const at = d && d.date && d.time ? new Date(`${d.date}T${d.time}`) : null;
+    if (!at || isNaN(at)) {
+      this._err = 'Pick the date and time you’ll be back.';
+      return this._render();
+    }
+    if (at <= new Date()) {
+      this._err = 'Pick a return time in the future.';
+      return this._render();
+    }
+    try {
+      await this._hass.callService('input_datetime', 'set_datetime', {
+        entity_id: this._cfg.holiday_until,
+        datetime: `${d.date} ${d.time.slice(0, 5)}:00`,
+      });
+      if (this._mode() !== 'Holiday') await this._select('Holiday');
+      this._holOpen = false;
+      this._draft = null;
+      this._render();
+    } catch (err) {
+      this._err = `Couldn't start the holiday: ${err.message || err}`;
+      this._render();
+    }
+  }
+}
+
+const MODE_CSS = `
+  ha-card { border: 2px solid var(--mc); }
+  .mrow { display: flex; align-items: center; gap: 14px; }
+  .mic { width: 52px; height: 52px; border-radius: 26px; flex: none; display: flex; align-items: center; justify-content: center; background: color-mix(in srgb, var(--mc) 16%, transparent); color: var(--mc); }
+  svg.big { width: 28px; height: 28px; }
+  .mname { font-size: 24px; font-weight: 500; color: var(--mc); line-height: 1.2; }
+  .msub { font-size: 13px; margin-top: 2px; }
+  .mbtns { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+  .mb { height: 40px; border-radius: 20px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; color: var(--secondary-text-color); }
+  .mb.on { border-color: var(--mc); color: var(--mc); background: color-mix(in srgb, var(--mc) 14%, transparent); font-weight: 500; }
+  .hol { display: flex; flex-direction: column; gap: 8px; background: var(--hc-panel); border-radius: 12px; padding: 12px; }
+  .hrow { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 14px; }
+  .hrow input { font: inherit; color: var(--primary-text-color); background: var(--ha-card-background, var(--card-background-color)); border: 1px solid var(--hc-line); border-radius: 8px; height: 36px; padding: 0 8px; color-scheme: light dark; }
+  .hhint { font-size: 12px; }
+  .herr { font-size: 13px; color: var(--error-color, #db4437); }
+  .hbtns { display: flex; gap: 8px; justify-content: flex-end; }
+  .hc { height: 36px; padding: 0 16px; border-radius: 18px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; }
+  .hs { height: 36px; padding: 0 18px; border-radius: 18px; border: 0; background: var(--mc); color: #fff; font-weight: 500; font-size: 14px; }
+  .hol .hs { background: ${MODE_COLOR.Holiday}; }
+`;
+
+if (!customElements.get('heating-mode-card')) customElements.define('heating-mode-card', HeatingModeCard);
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === 'heating-mode-card')) {
+  window.customCards.push({
+    type: 'heating-mode-card',
+    name: 'Heating mode',
+    description: 'Shows and sets the heating mode (Home, Away, Holiday), with a return time for Holiday.',
+  });
+}
 
 /* ------------------------------------------------------------------ */
 /* Attention badge: Home Assistant repairs / devices waiting to be added */
