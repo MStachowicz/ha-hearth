@@ -29,6 +29,8 @@ adjust_script: script.heating_override_adjust        # optional, called with {ro
 room: bedroom                                        # optional, default: taken from the timer's entity id
 ```
 
+During an override the card also shows **Until hh:mm** (with "tomorrow" or the day when it isn't today). It restarts the override timer so the override lasts until the schedule's next change, for example to the end of the current period. Once the override already reaches that time, the button turns amber and does nothing.
+
 ### Compact tile
 
 Add `compact: true` for a small tile (half a section wide) to put on an overview page:
