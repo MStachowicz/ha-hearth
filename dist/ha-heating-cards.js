@@ -20,7 +20,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.6.1';
+const HC_VERSION = '0.6.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -360,6 +360,9 @@ class HeatingThermostatCard extends HTMLElement {
   // True while the timer runs, and for a few seconds after this card started an
   // override but before the timer's new state has come back from HA.
   _overrideActive() {
+    // Just ended from the compact tile: treat it as over while HA catches up.
+    if (this._ending && Date.now() - this._ending < 10000) return false;
+    this._ending = null;
     if (this._timerActive()) {
       this._optOvr = null;
       return true;
@@ -630,7 +633,7 @@ class HeatingThermostatCard extends HTMLElement {
     svg.querySelector('.mcap.minus').classList.toggle('dis', idx === 0);
     svg.querySelector('.mcap.plus').classList.toggle('dis', idx === g.n - 1);
     svg.querySelector('.mtgt').textContent = idx === 0 ? 'Off' : `to ${deg(this._temp(idx))}`;
-    const chip = ovr ? '<span class="mchip">Manual</span>' : '';
+    const chip = ovr ? MINI_CHIP : '';
     let txt;
     if (st === 'off') txt = 'Off';
     else if (st === 'heating' || (st === 'ovr' && s.attributes.hvac_action === 'heating'))
@@ -647,6 +650,7 @@ class HeatingThermostatCard extends HTMLElement {
       card.addEventListener('click', () => navigate(link));
       card.addEventListener('keydown', (e) => e.target === card && e.key === 'Enter' && navigate(link));
     }
+    wireMiniChip(root, () => this._miniBackToSchedule());
     root.querySelectorAll('.mcap').forEach((c) => {
       const dir = c.classList.contains('plus') ? 1 : -1;
       c.addEventListener('click', (e) => {
@@ -660,6 +664,27 @@ class HeatingThermostatCard extends HTMLElement {
         if (!c.classList.contains('dis')) this._nudge(dir);
       });
     });
+  }
+
+  // Tapping the tile's Manual chip: end the override, and show the schedule's
+  // setting straight away while HA catches up.
+  _miniBackToSchedule() {
+    clearTimeout(this._sendT);
+    const unsent = this._pending && !this._pending.sentAt;
+    const timerOn = this._timerActive();
+    this._optOvr = null;
+    this._ending = Date.now();
+    const sn = this._schedNow();
+    if (sn) {
+      const idx = sn.cur.on ? this._idxOf(sn.cur.t) : 0;
+      this._pending = idx === this._actualIdx() ? null : { idx, sentAt: Date.now() };
+    } else this._pending = null;
+    this._render();
+    const timer = this._cfg.override_timer;
+    if (timerOn) this._hass.callService('timer', 'finish', { entity_id: timer });
+    else if (!unsent)
+      // The change was sent but HA hasn't started the timer yet: end it once it has.
+      setTimeout(() => this._timerActive() && this._hass.callService('timer', 'finish', { entity_id: timer }), 2000);
   }
 
   _updateDial(idx) {
@@ -772,6 +797,7 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   _nudge(dir) {
+    this._ending = null;
     const g = this._geom();
     let idx = this._shownIdx();
     if (idx === 0 && dir > 0) {
@@ -929,6 +955,26 @@ function miniArc(a0, a1) {
   return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${MINI.r} ${MINI.r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
 }
 
+// The Manual chip on a compact tile ends the override when tapped. It looks like
+// a plain chip; an invisible area around it makes it a finger-sized target.
+const MINI_CHIP = '<span class="mchip" role="button" tabindex="0" aria-label="Manual. Tap to go back to the schedule">Manual</span>';
+function wireMiniChip(root, onEnd) {
+  const stat = root.querySelector('.mstat');
+  if (!stat) return;
+  const hit = (e) => e.target.closest && e.target.closest('.mchip');
+  stat.addEventListener('click', (e) => {
+    if (!hit(e)) return;
+    e.stopPropagation();
+    onEnd();
+  });
+  stat.addEventListener('keydown', (e) => {
+    if (!hit(e) || (e.key !== 'Enter' && e.key !== ' ')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onEnd();
+  });
+}
+
 const MINI_CSS = `
   ha-card.mini {
     --mc-track: color-mix(in srgb, var(--primary-text-color, #888) 16%, var(--ha-card-background, var(--card-background-color, #fff)));
@@ -965,7 +1011,10 @@ const MINI_CSS = `
   .mstat { font-size: 12px; color: var(--secondary-text-color); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; min-height: 18px; }
   .mheat { color: var(--hc-heat); display: inline-flex; align-items: center; gap: 3px; }
   .mheat svg { width: 13px; height: 13px; }
-  .mchip { font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: 8px; background: var(--hc-amber); color: #1c1d20; font-weight: 500; }
+  .mchip { position: relative; font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: 8px; background: var(--hc-amber); color: #1c1d20; font-weight: 500; cursor: pointer; outline: none; }
+  .mchip::before { content: ''; position: absolute; inset: -9px -12px; }
+  .mchip:active { filter: brightness(0.88); }
+  .mchip:focus-visible { box-shadow: 0 0 0 2px var(--primary-color); }
   .mhw { width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center; background: var(--hc-panel); color: var(--secondary-text-color); }
   .mhw.on { background: color-mix(in srgb, var(--hc-heat) 20%, transparent); color: var(--hc-heat); }
   .mhw svg { width: 26px; height: 26px; }
@@ -1649,6 +1698,9 @@ class HeatingHotWaterCard extends HTMLElement {
     return !!t && t.state === 'active';
   }
   _overrideActive() {
+    // Just ended from the compact tile: treat it as over while HA catches up.
+    if (this._ending && Date.now() - this._ending < 10000) return false;
+    this._ending = null;
     if (this._timerActive()) {
       this._optOvr = null;
       return true;
@@ -1758,7 +1810,7 @@ class HeatingHotWaterCard extends HTMLElement {
     let btn;
     if (ovr) {
       const fin = this._overrideEnd();
-      stat = `${schedOn ? 'Off' : 'Boost'} until ${when(fin, now)}<span class="mchip">Manual</span>`;
+      stat = `${schedOn ? 'Off' : 'Boost'} until ${when(fin, now)}${MINI_CHIP}`;
       btn = schedOn ? 'Turn on' : 'Turn off';
     } else {
       const nx = sn && sn.next ? when(sn.next.at, now) : null;
@@ -1782,11 +1834,18 @@ class HeatingHotWaterCard extends HTMLElement {
       card.addEventListener('click', () => navigate(link));
       card.addEventListener('keydown', (e) => e.target === card && e.key === 'Enter' && navigate(link));
     }
+    const end = () => {
+      this._optOvr = null;
+      this._ending = Date.now();
+      this._render();
+      this._overrideAct('end');
+    };
     root.querySelector('.mact').addEventListener('click', (e) => {
       e.stopPropagation();
-      if (this._overrideActive()) this._overrideAct('end');
+      if (this._overrideActive()) end();
       else this._start();
     });
+    wireMiniChip(root, end);
   }
 
   _wire() {
@@ -1805,6 +1864,7 @@ class HeatingHotWaterCard extends HTMLElement {
   // starts the override timer; an automation switches the hot water to match.
   _start() {
     const ms = this._boostMs();
+    this._ending = null;
     this._optOvr = { at: Date.now(), until: Date.now() + ms };
     this._render();
     const secs = Math.round(ms / 1000);
