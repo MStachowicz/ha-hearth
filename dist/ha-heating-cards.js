@@ -14,10 +14,13 @@
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
+ *   The thermostat and hot water cards also take `compact: true`: a small tile
+ *   (mini dial with − / + caps, or Boost) for an overview such as a home page.
+ *
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.5.1';
+const HC_VERSION = '0.6.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -295,11 +298,11 @@ class HeatingThermostatCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 8;
+    return this._cfg && this._cfg.compact ? 3 : 8;
   }
 
   getGridOptions() {
-    return { columns: 12, min_columns: 6 };
+    return this._cfg && this._cfg.compact ? { columns: 6, min_columns: 4 } : { columns: 12, min_columns: 6 };
   }
 
   async _loadSchedule(force) {
@@ -424,6 +427,7 @@ class HeatingThermostatCard extends HTMLElement {
   /* render */
   _render() {
     if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    if (this._cfg.compact) return this._renderMini();
     const s = this._stateObj();
     const name = esc(this._cfg.name || (s && s.attributes.friendly_name || this._cfg.entity).replace(/ Thermostat$/, ''));
     if (!s || s.state === 'unavailable' || s.state === 'unknown') {
@@ -529,7 +533,114 @@ class HeatingThermostatCard extends HTMLElement {
     return stripHtml(this._days, overrideEnd, this._cfg.schedule_path, true, modeOf(this._hass, this._cfg));
   }
 
+  /* compact tile: a small dial whose ring ends are the − / + buttons */
+  _renderMini() {
+    const s = this._stateObj();
+    const name = esc(this._cfg.name || (s && s.attributes.friendly_name || this._cfg.entity).replace(/ Thermostat$/, ''));
+    const link = this._cfg.schedule_path;
+    if (!s || s.state === 'unavailable' || s.state === 'unknown') {
+      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
+        <ha-card class="mini ${link ? 'link' : ''}"><div class="mspace">${icon('therm')}</div>
+        <div class="mname">${name}</div><div class="mstat">Unavailable</div></ha-card>`;
+      this._wireMini();
+      return;
+    }
+    const cur = Number(s.attributes.current_temperature);
+    const capG = (cls, plus, a) => {
+      const [x, y] = mpt(a);
+      const X = x.toFixed(2);
+      const Y = y.toFixed(2);
+      const glyph = `M${(x - 4).toFixed(2)} ${Y}H${(x + 4).toFixed(2)}${plus ? `M${X} ${(y - 4).toFixed(2)}V${(y + 4).toFixed(2)}` : ''}`;
+      return `<g class="mcap ${cls}" role="button" tabindex="0" aria-label="${plus ? 'Warmer' : 'Cooler'}">
+          <circle class="hit" cx="${X}" cy="${Y}" r="15"/><circle class="k" cx="${X}" cy="${Y}" r="${MINI.cap}"/>
+          <path class="glyph" d="${glyph}"/></g>`;
+    };
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
+      <ha-card class="mini ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''} aria-label="${name}">
+        <svg class="md" viewBox="0 0 100 84">
+          <path class="mtrack" d="${miniArc(A0, A0 + SWEEP)}"/>
+          <path class="mfill" d=""/>
+          <circle class="mdot" r="3" cx="0" cy="0"/>
+          <text class="mcur" x="${MINI.cx}" y="${MINI.cy - 1}">${Number.isFinite(cur) ? `${cur.toFixed(1)}°` : '–'}</text>
+          <text class="mtgt" x="${MINI.cx}" y="${MINI.cy + 12}"></text>
+          ${capG('minus', false, A0)}${capG('plus', true, A0 + SWEEP)}
+        </svg>
+        <div class="mname">${name}</div>
+        <div class="mstat"></div>
+      </ha-card>`;
+    this._updateMini(this._shownIdx());
+    this._wireMini();
+  }
+
+  _updateMini(idx) {
+    const root = this.shadowRoot;
+    const card = root.querySelector('ha-card.mini');
+    const svg = root.querySelector('svg.md');
+    if (!card || !svg) return;
+    const g = this._geom();
+    const s = this._stateObj();
+    const ovr = this._overrideActive();
+    let st = 'off';
+    if (idx !== 0) st = ovr ? 'ovr' : s.state === 'heat' && s.attributes.hvac_action === 'heating' ? 'heating' : 'idle';
+    card.classList.remove('off', 'ovr', 'heating', 'idle');
+    card.classList.add(st);
+    card.classList.toggle('override', ovr);
+    // Index 1 (the lowest temperature) leaves only the − cap coloured, the
+    // highest fills the + cap; in between, the fill runs from cap edge to cap edge.
+    let end = null;
+    if (idx === g.n - 1) end = A0 + SWEEP;
+    else if (idx >= 1) {
+      const span = Math.max(1, g.n - 3);
+      end = A0 + MINI_CAPA + ((idx - 1) / span) * (SWEEP - 2 * MINI_CAPA);
+    }
+    svg.querySelector('.mfill').setAttribute('d', end === null ? '' : miniArc(A0, end));
+    const dot = svg.querySelector('.mdot');
+    const showDot = idx > 1 && idx < g.n - 1;
+    dot.style.display = showDot ? '' : 'none';
+    if (showDot) {
+      const [x, y] = mpt(end);
+      dot.setAttribute('cx', x.toFixed(2));
+      dot.setAttribute('cy', y.toFixed(2));
+    }
+    svg.querySelector('.mcap.minus').classList.toggle('lit', idx !== 0);
+    svg.querySelector('.mcap.plus').classList.toggle('lit', idx === g.n - 1);
+    svg.querySelector('.mcap.minus').classList.toggle('dis', idx === 0);
+    svg.querySelector('.mcap.plus').classList.toggle('dis', idx === g.n - 1);
+    svg.querySelector('.mtgt').textContent = idx === 0 ? 'Off' : `to ${deg(this._temp(idx))}`;
+    const chip = ovr ? '<span class="mchip">Manual</span>' : '';
+    let txt;
+    if (st === 'off') txt = 'Off';
+    else if (st === 'heating' || (st === 'ovr' && s.attributes.hvac_action === 'heating'))
+      txt = `<span class="mheat">${icon('flame')}Heating</span>`;
+    else txt = 'Holding';
+    root.querySelector('.mstat').innerHTML = txt + chip;
+  }
+
+  _wireMini() {
+    const root = this.shadowRoot;
+    const card = root.querySelector('ha-card');
+    const link = this._cfg.schedule_path;
+    if (link && card) {
+      card.addEventListener('click', () => navigate(link));
+      card.addEventListener('keydown', (e) => e.target === card && e.key === 'Enter' && navigate(link));
+    }
+    root.querySelectorAll('.mcap').forEach((c) => {
+      const dir = c.classList.contains('plus') ? 1 : -1;
+      c.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!c.classList.contains('dis')) this._nudge(dir);
+      });
+      c.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (!c.classList.contains('dis')) this._nudge(dir);
+      });
+    });
+  }
+
   _updateDial(idx) {
+    if (this._cfg.compact) return this._updateMini(idx);
     const root = this.shadowRoot;
     const g = this._geom();
     const ovr = this._overrideActive();
@@ -767,6 +878,64 @@ const THERMO_CSS = `
   .seg { position: absolute; top: 0; bottom: 0; background: var(--hc-heat); border-radius: 4px; }
   .ovseg { background: repeating-linear-gradient(135deg, var(--hc-amber) 0 4px, color-mix(in srgb, var(--hc-amber) 60%, #000) 4px 8px); }
   .nowm { position: absolute; top: -4px; bottom: -4px; width: 2px; margin-left: -1px; background: var(--primary-text-color); border-radius: 1px; }
+`;
+
+/* ---------- compact tile (thermostat and hot water, `compact: true`) ---------- */
+
+// A small 270° ring in a 100 x 84 box. Its two ends carry round − / + caps; the
+// fill runs between the caps' edges, so the last step up or down fills a cap.
+const MINI = { cx: 50, cy: 44, r: 34, cap: 10 };
+const MINI_CAPA = (2 * Math.asin(MINI.cap / (2 * MINI.r)) * 180) / Math.PI;
+const mpt = (a) => [MINI.cx + MINI.r * Math.cos((a * Math.PI) / 180), MINI.cy + MINI.r * Math.sin((a * Math.PI) / 180)];
+function miniArc(a0, a1) {
+  if (a1 - a0 < 0.01) return '';
+  const [x0, y0] = mpt(a0);
+  const [x1, y1] = mpt(a1);
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${MINI.r} ${MINI.r} 0 ${a1 - a0 > 180 ? 1 : 0} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+const MINI_CSS = `
+  ha-card.mini {
+    --mc-track: color-mix(in srgb, var(--primary-text-color, #888) 16%, var(--ha-card-background, var(--card-background-color, #fff)));
+    --mc: var(--mc-track);
+    padding: 6px 8px 10px; gap: 0; align-items: center; text-align: center; height: 100%; box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
+  }
+  ha-card.mini.link { cursor: pointer; }
+  ha-card.mini.override { --ha-card-border-color: var(--hc-amber); --ha-card-border-width: 2px; }
+  ha-card.mini:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
+  .mini.heating { --mc: var(--hc-heat); }
+  .mini.idle { --mc: color-mix(in srgb, var(--hc-heat) 55%, var(--ha-card-background, var(--card-background-color, #fff))); }
+  .mini.ovr { --mc: var(--hc-amber); }
+  .md { width: 100%; max-width: 150px; display: block; touch-action: manipulation; overflow: visible; }
+  .mtrack, .mfill { fill: none; stroke-width: 6; stroke-linecap: butt; }
+  .mtrack { stroke: var(--mc-track); }
+  .mfill { stroke: var(--mc); }
+  .mdot { fill: var(--mc); }
+  .mcur { font-size: 19px; font-weight: 500; fill: var(--primary-text-color); text-anchor: middle; }
+  .mtgt { font-size: 11px; fill: var(--secondary-text-color); text-anchor: middle; }
+  .mcap { cursor: pointer; outline: none; }
+  .mcap .hit { fill: transparent; }
+  .mcap .k { fill: var(--mc-track); }
+  .mcap.lit .k { fill: var(--mc); }
+  .mcap .glyph { fill: none; stroke: var(--primary-text-color); stroke-width: 2; stroke-linecap: round; }
+  .mcap.lit .glyph { stroke: var(--hc-on-heat); }
+  .mcap.dis { cursor: default; }
+  .mcap.dis .glyph { opacity: 0.35; }
+  .mcap:active:not(.dis) .k { filter: brightness(0.88); }
+  .mcap:focus-visible .k { stroke: var(--primary-color); stroke-width: 1.5; }
+  .mspace { width: 100%; max-width: 150px; aspect-ratio: 100 / 84; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; color: var(--secondary-text-color); }
+  .mspace > svg.i { width: 28px; height: 28px; }
+  .mname { font-size: 14px; font-weight: 500; margin-top: 2px; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .mstat { font-size: 12px; color: var(--secondary-text-color); display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px; min-height: 18px; }
+  .mheat { color: var(--hc-heat); display: inline-flex; align-items: center; gap: 3px; }
+  .mheat svg { width: 13px; height: 13px; }
+  .mchip { font-size: 11px; line-height: 16px; padding: 0 7px; border-radius: 8px; background: var(--hc-amber); color: #1c1d20; font-weight: 500; }
+  .mhw { width: 52px; height: 52px; border-radius: 26px; display: flex; align-items: center; justify-content: center; background: var(--hc-panel); color: var(--secondary-text-color); }
+  .mhw.on { background: color-mix(in srgb, var(--hc-heat) 20%, transparent); color: var(--hc-heat); }
+  .mhw svg { width: 26px; height: 26px; }
+  .mact { height: 32px; min-width: 104px; padding: 0 14px; border-radius: 16px; border: 0; background: var(--hc-panel); font-size: 13px; font-weight: 500; }
+  .override .mact { background: var(--hc-amber); color: #1c1d20; }
 `;
 
 /* ======================================================================
@@ -1414,11 +1583,11 @@ class HeatingHotWaterCard extends HTMLElement {
   }
 
   getCardSize() {
-    return 5;
+    return this._cfg && this._cfg.compact ? 3 : 5;
   }
 
   getGridOptions() {
-    return { columns: 12, min_columns: 6 };
+    return this._cfg && this._cfg.compact ? { columns: 6, min_columns: 4 } : { columns: 12, min_columns: 6 };
   }
 
   async _loadSchedule(force) {
@@ -1497,6 +1666,7 @@ class HeatingHotWaterCard extends HTMLElement {
     const on = !offline && ['on', 'heat'].includes(s.state);
     const ovr = this._overrideActive();
     const sn = this._schedNow();
+    if (this._cfg.compact) return this._renderMini(name, offline, on, ovr, sn);
 
     let chip;
     if (ovr) chip = `<div class="chip amber">${icon('hand')}Manual</div>`;
@@ -1541,6 +1711,47 @@ class HeatingHotWaterCard extends HTMLElement {
         ${stripHtml(this._days, ovr ? this._overrideEnd() : null, this._cfg.schedule_path, false, modeOf(this._hass, this._cfg))}
       </ha-card>`;
     this._wire();
+  }
+
+  // Compact tile: icon, one button and a short status line. The button boosts
+  // (or turns off, during a period) for boost_minutes, or ends a running override.
+  _renderMini(name, offline, on, ovr, sn) {
+    const now = new Date();
+    const link = this._cfg.schedule_path;
+    const schedOn = !!(sn && sn.cur.on);
+    let stat;
+    let btn;
+    if (ovr) {
+      const fin = this._overrideEnd();
+      stat = `${schedOn ? 'Off' : 'Boost'} until ${when(fin, now)}<span class="mchip">Manual</span>`;
+      btn = schedOn ? 'Turn on' : 'Turn off';
+    } else {
+      const nx = sn && sn.next ? when(sn.next.at, now) : null;
+      if (offline) stat = `Unknown · ${esc(this._cfg.offline_label || 'Offline')}`;
+      else if (on) stat = nx && schedOn ? `On until ${nx}` : 'On';
+      else stat = nx && !schedOn ? `Off · on at ${nx}` : 'Off';
+      btn = schedOn ? `Turn off ${this._durText()}` : `Boost ${this._durText()}`;
+    }
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
+      <ha-card class="mini ${ovr ? 'override' : ''} ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''} aria-label="${name}">
+        <div class="mspace">
+          <div class="mhw ${on ? 'on' : ''}">${icon(on ? 'flame' : 'drop')}</div>
+          <button class="mact">${btn}</button>
+        </div>
+        <div class="mname">${name}</div>
+        <div class="mstat">${stat}</div>
+      </ha-card>`;
+    const root = this.shadowRoot;
+    const card = root.querySelector('ha-card');
+    if (link) {
+      card.addEventListener('click', () => navigate(link));
+      card.addEventListener('keydown', (e) => e.target === card && e.key === 'Enter' && navigate(link));
+    }
+    root.querySelector('.mact').addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (this._overrideActive()) this._overrideAct('end');
+      else this._start();
+    });
   }
 
   _wire() {
