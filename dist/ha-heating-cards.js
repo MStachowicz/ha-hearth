@@ -1266,7 +1266,8 @@ function heatSegments(ivs, demand, hasDemand, start, end) {
     if (prev && prev.b === a && prev.src === src && prev.d === d) prev.b = b;
     else out.push({ a, b, d, src });
   }
-  return out;
+  // Drop cloud slivers under a minute (e.g. a reading carried over from the day before).
+  return out.filter((s) => s.src === 'local' || s.b - s.a >= 60000);
 }
 // Whole-number reference lines with a little room above and below the line.
 function graphScale(pts, minSpan, margin) {

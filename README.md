@@ -52,7 +52,12 @@ graph:                                              # optional; all keys are opt
   weather: weather.home
 ```
 
-Tado's heating demand comes from its cloud, so it can lag by up to 30 minutes. The card takes *when* the room heated from `heating`, and only the shade from `demand`, using the next reading above 0 where demand still says 0 at the start of a heating period. `graph: false` turns the graph off.
+The card uses both sources for *when* the room heated:
+
+- `heating` gives exact times. Over HomeKit, though, Tado reports small top-ups (valve only a few percent open) as idle.
+- `demand` comes from Tado's cloud. Home Assistant reads it every 30 minutes or so, so it catches those top-ups, but only to about 30 minutes. A reading above 0 counts as heating until the next reading, unless `heating` saw the heat end first.
+
+A heat that only `demand` saw is drawn with soft edges, because its exact start and end aren't known. The readout says "approx. time" over it, and the day's total says "about". Where `demand` still says 0 at the start of a heat, the next reading above 0 sets the shade. `graph: false` turns the graph off.
 
 ### Compact tile
 
