@@ -550,7 +550,7 @@ class HeatingThermostatCard extends HTMLElement {
               const inner = `${Number.isFinite(cur) ? `<span>${icon('therm')}${cur.toFixed(1)} °C</span>` : ''}
                 ${Number.isFinite(hum) ? `<span class="hum">${icon('drop')}${Math.round(hum)}%</span>` : ''}`;
               return graphSources(this._cfg)
-                ? `<button class="meta graph" aria-label="Temperature and heating history">${inner}${icon('chart')}</button>`
+                ? `<button class="meta graph" aria-label="Temperature and heating history">${inner}</button>`
                 : `<div class="meta">${inner}</div>`;
             })()}
           </div>
@@ -951,11 +951,10 @@ const THERMO_CSS = `
   .meta span { display: flex; align-items: center; gap: 4px; }
   .meta svg { width: 15px; height: 15px; }
   .meta .hum { color: var(--hc-hum); }
-  .meta.graph { pointer-events: auto; border: 0; border-radius: 16px; padding: 5px 10px 5px 12px; gap: 12px; align-items: center;
+  .meta.graph { pointer-events: auto; border: 0; border-radius: 16px; padding: 5px 10px; gap: 12px; align-items: center;
     background: color-mix(in srgb, var(--primary-text-color) 7%, transparent); color: var(--secondary-text-color); font-size: 15px; }
   .meta.graph:hover { background: color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
   .meta.graph:active { filter: brightness(0.9); }
-  .meta.graph > svg.i { width: 14px; height: 14px; margin-left: -4px; opacity: 0.8; }
   .pm { position: absolute; bottom: 2%; width: 44px; height: 44px; border-radius: 22px; border: 0; background: var(--hc-panel); font-size: 24px; line-height: 1; display: flex; align-items: center; justify-content: center; }
   .pm.minus { left: 27%; }
   .pm.plus { right: 27%; }
