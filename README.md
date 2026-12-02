@@ -31,6 +31,29 @@ room: bedroom                                        # optional, default: taken 
 
 During an override the card also shows **Until hh:mm** (with "tomorrow" or the day when it isn't today). It restarts the override timer so the override lasts until the schedule's next change, for example to the end of the current period. Once the override already reaches that time, the button turns amber and does nothing.
 
+### Day graph
+
+Tapping the temperature and humidity in the dial opens a graph of the room's day, in the style of Tado's:
+
+- the temperature as a solid line with the area under it filled, and the humidity as a dashed line, each with its own scale (whole numbers on the top and bottom lines);
+- the area under the temperature shaded while the room was heating, darker the more the valve was open;
+- optionally the outside temperature and a weather icon above each time mark;
+- drag (or hover) across it to read the time, temperature, humidity and heating at that moment; otherwise it shows the day's heating time, low and high;
+- arrows step back through the previous days (as far as the recorder keeps history, 10 days by default). Today runs from midnight to now.
+
+```yaml
+graph:                                              # optional; all keys are optional
+  temperature: sensor.bedroom_temperature           # default: the thermostat's current_temperature
+  humidity: sensor.bedroom_humidity                 # default: its current_humidity; null to leave it out
+  heating: climate.bedroom_trv                      # what says when it heated: a climate entity's
+                                                    # hvac_action "heating", or a binary_sensor; default: the thermostat
+  demand: sensor.bedroom_heating_demand             # valve opening in %, for the shading (e.g. Tado's heating demand)
+  outside: sensor.outside_temperature
+  weather: weather.home
+```
+
+Tado's heating demand comes from its cloud, so it can lag by up to 30 minutes. The card takes *when* the room heated from `heating`, and only the shade from `demand`, using the next reading above 0 where demand still says 0 at the start of a heating period. `graph: false` turns the graph off.
+
 ### Compact tile
 
 Add `compact: true` for a small tile (half a section wide) to put on an overview page:
@@ -39,7 +62,7 @@ Add `compact: true` for a small tile (half a section wide) to put on an overview
 - round − / + buttons on the two ends of the ring, which work like the full card's −/+ (a change off schedule starts the override and the tile shows *Manual* with an amber border);
 - the ring fills from cap to cap, so the lowest temperature colours only the − cap and the highest fills the + cap;
 - tapping the *Manual* chip ends the override (back to the schedule); an invisible area around the chip makes it easy to hit;
-- tapping anywhere else opens `schedule_path`.
+- tapping the room's name (shown with a ›) opens `schedule_path`, and tapping anywhere else opens the day graph. With `graph: false` the whole tile opens `schedule_path`, as before.
 
 The hot water card takes `compact: true` too: an icon, one button (Boost / Turn off, or ending a running override) and a status line; its *Manual* chip also ends the override.
 
