@@ -14,13 +14,16 @@
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
+ *   The thermostat card's temperature (or a compact tile) opens a day graph of the
+ *   room's temperature, humidity and heating, like Tado's.
+ *
  *   The thermostat and hot water cards also take `compact: true`: a small tile
- *   (mini dial with − / + caps, or Boost) for an overview such as a home page.
+ *   (mini dial with Ã¢Ë†â€™ / + caps, or Boost) for an overview such as a home page.
  *
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.6.2';
+const HC_VERSION = '0.7.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -42,7 +45,7 @@ const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const deg = (t) => {
   const r = Math.round(t * 2) / 2;
-  return Number.isInteger(r) ? `${r}°` : `${r.toFixed(1)}°`;
+  return Number.isInteger(r) ? `${r}Ã‚Â°` : `${r.toFixed(1)}Ã‚Â°`;
 };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -172,7 +175,7 @@ function stripHtml(days, overrideEnd, link, temps, mode) {
   }
   return `
     <div class="strip ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''}>
-      <div class="strip-head"><span class="muted">Today${mode ? ` · <span class="mtag" style="color:${modeColor(mode)}">${esc(mode)} schedule</span>` : ''}</span>${link ? `<span class="go">${mode ? 'Edit' : 'Schedule'}${icon('chev')}</span>` : ''}</div>
+      <div class="strip-head"><span class="muted">Today${mode ? ` Ã‚Â· <span class="mtag" style="color:${modeColor(mode)}">${esc(mode)} schedule</span>` : ''}</span>${link ? `<span class="go">${mode ? 'Edit' : 'Schedule'}${icon('chev')}</span>` : ''}</div>
       ${temps ? `<div class="lbls">${labels}</div>` : ''}
       <div class="bar2">${segs}${ov}<div class="nowm" style="left:${pc(nowM)}%"></div></div>
       <div class="ticks"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
@@ -215,6 +218,9 @@ const ICON = {
   drop: '<path d="M12 3s6 6.5 6 11a6 6 0 0 1-12 0c0-4.5 6-11 6-11z"/>',
   timer: '<circle cx="12" cy="13" r="8"/><path d="M12 9v4l2.5 2M9 2h6"/>',
   chev: '<path d="M9 6l6 6-6 6"/>',
+  chevl: '<path d="M15 6l-6 6 6 6"/>',
+  close: '<path d="M6 6l12 12M18 6L6 18"/>',
+  chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
   away: '<path d="M13 4H6v16h7"/><path d="M16 8l4 4-4 4M20 12H10"/>',
@@ -501,13 +507,13 @@ class HeatingThermostatCard extends HTMLElement {
       }
       const btns = until
         ? `<div class="ovr-btns">
-             <button class="ob" data-act="minus30">−30 min</button>
+             <button class="ob" data-act="minus30">Ã¢Ë†â€™30 min</button>
              <button class="ob" data-act="plus30">+30 min</button>
              ${until}
            </div>
            <div class="ovr-btns"><button class="ob main" data-act="end">Back to schedule</button></div>`
         : `<div class="ovr-btns">
-             <button class="ob" data-act="minus30">−30 min</button>
+             <button class="ob" data-act="minus30">Ã¢Ë†â€™30 min</button>
              <button class="ob" data-act="plus30">+30 min</button>
              <button class="ob main" data-act="end">Back to schedule</button>
            </div>`;
@@ -540,12 +546,15 @@ class HeatingThermostatCard extends HTMLElement {
             <div class="lbl"></div>
             <div class="val"></div>
             ${sub}
-            <div class="meta">
-              ${Number.isFinite(cur) ? `<span>${icon('therm')}${cur.toFixed(1)} °C</span>` : ''}
-              ${Number.isFinite(hum) ? `<span class="hum">${icon('drop')}${Math.round(hum)}%</span>` : ''}
-            </div>
+            ${(() => {
+              const inner = `${Number.isFinite(cur) ? `<span>${icon('therm')}${cur.toFixed(1)} Ã‚Â°C</span>` : ''}
+                ${Number.isFinite(hum) ? `<span class="hum">${icon('drop')}${Math.round(hum)}%</span>` : ''}`;
+              return graphSources(this._cfg)
+                ? `<button class="meta graph" aria-label="Temperature and heating history">${inner}${icon('chart')}</button>`
+                : `<div class="meta">${inner}</div>`;
+            })()}
           </div>
-          <button class="pm minus" aria-label="Cooler">−</button>
+          <button class="pm minus" aria-label="Cooler">Ã¢Ë†â€™</button>
           <button class="pm plus" aria-label="Warmer">+</button>
         </div>
         ${lower}
@@ -559,15 +568,33 @@ class HeatingThermostatCard extends HTMLElement {
     return stripHtml(this._days, overrideEnd, this._cfg.schedule_path, true, modeOf(this._hass, this._cfg));
   }
 
-  /* compact tile: a small dial whose ring ends are the − / + buttons */
+  /* compact tile: a small dial whose ring ends are the Ã¢Ë†â€™ / + buttons */
+  _title() {
+    const s = this._stateObj();
+    return this._cfg.name || ((s && s.attributes.friendly_name) || this._cfg.entity).replace(/ Thermostat$/, '');
+  }
+
+  _openGraph() {
+    openHistory(this._hass, this._cfg, this._title());
+  }
+
+  // Compact tile: with the graph on, the name opens the schedule and the rest of
+  // the tile opens the graph; without it, the whole tile opens the schedule.
+  _miniNameHtml(name) {
+    const nameLink = this._cfg.schedule_path && graphSources(this._cfg);
+    return nameLink
+      ? `<div class="mname link" role="button" tabindex="0" aria-label="${name} schedule"><span class="mtxt">${name}</span>${icon('chev')}</div>`
+      : `<div class="mname">${name}</div>`;
+  }
+
   _renderMini() {
     const s = this._stateObj();
-    const name = esc(this._cfg.name || (s && s.attributes.friendly_name || this._cfg.entity).replace(/ Thermostat$/, ''));
-    const link = this._cfg.schedule_path;
+    const name = esc(this._title());
+    const link = this._cfg.schedule_path || graphSources(this._cfg);
     if (!s || s.state === 'unavailable' || s.state === 'unknown') {
       this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
         <ha-card class="mini ${link ? 'link' : ''}"><div class="mspace">${icon('therm')}</div>
-        <div class="mname">${name}</div><div class="mstat">Unavailable</div></ha-card>`;
+        ${this._miniNameHtml(name)}<div class="mstat">Unavailable</div></ha-card>`;
       this._wireMini();
       return;
     }
@@ -582,16 +609,16 @@ class HeatingThermostatCard extends HTMLElement {
           <path class="glyph" d="${glyph}"/></g>`;
     };
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
-      <ha-card class="mini ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''} aria-label="${name}">
+      <ha-card class="mini ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''} aria-label="${name}${graphSources(this._cfg) ? ' history' : ''}">
         <svg class="md" viewBox="0 0 100 84">
           <path class="mtrack" d="${miniArc(A0, A0 + SWEEP)}"/>
           <path class="mfill" d=""/>
           <circle class="mdot" r="3" cx="0" cy="0"/>
-          <text class="mcur" x="${MINI.cx}" y="${MINI.cy - 1}">${Number.isFinite(cur) ? `${cur.toFixed(1)}°` : '–'}</text>
+          <text class="mcur" x="${MINI.cx}" y="${MINI.cy - 1}">${Number.isFinite(cur) ? `${cur.toFixed(1)}Ã‚Â°` : 'Ã¢â‚¬â€œ'}</text>
           <text class="mtgt" x="${MINI.cx}" y="${MINI.cy + 12}"></text>
           ${capG('minus', false, A0)}${capG('plus', true, A0 + SWEEP)}
         </svg>
-        <div class="mname">${name}</div>
+        ${this._miniNameHtml(name)}
         <div class="mstat"></div>
       </ha-card>`;
     this._updateMini(this._shownIdx());
@@ -611,7 +638,7 @@ class HeatingThermostatCard extends HTMLElement {
     card.classList.remove('off', 'ovr', 'heating', 'idle');
     card.classList.add(st);
     card.classList.toggle('override', ovr);
-    // Index 1 (the lowest temperature) leaves only the − cap coloured, the
+    // Index 1 (the lowest temperature) leaves only the Ã¢Ë†â€™ cap coloured, the
     // highest fills the + cap; in between, the fill runs from cap edge to cap edge.
     let end = null;
     if (idx === g.n - 1) end = A0 + SWEEP;
@@ -646,9 +673,24 @@ class HeatingThermostatCard extends HTMLElement {
     const root = this.shadowRoot;
     const card = root.querySelector('ha-card');
     const link = this._cfg.schedule_path;
-    if (link && card) {
-      card.addEventListener('click', () => navigate(link));
-      card.addEventListener('keydown', (e) => e.target === card && e.key === 'Enter' && navigate(link));
+    const graph = !!graphSources(this._cfg);
+    const open = graph ? () => this._openGraph() : link ? () => navigate(link) : null;
+    if (open && card) {
+      card.addEventListener('click', open);
+      card.addEventListener('keydown', (e) => e.target === card && e.key === 'Enter' && open());
+    }
+    const nm = root.querySelector('.mname.link');
+    if (nm) {
+      nm.addEventListener('click', (e) => {
+        e.stopPropagation();
+        navigate(link);
+      });
+      nm.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        e.stopPropagation();
+        navigate(link);
+      });
     }
     wireMiniChip(root, () => this._miniBackToSchedule());
     root.querySelectorAll('.mcap').forEach((c) => {
@@ -713,7 +755,7 @@ class HeatingThermostatCard extends HTMLElement {
       const t = this._temp(idx);
       const whole = Math.trunc(t);
       const dec = Math.round((t - whole) * 10);
-      val.innerHTML = `<span class="big">${whole}</span><span class="dec">.${dec}°</span>`;
+      val.innerHTML = `<span class="big">${whole}</span><span class="dec">.${dec}Ã‚Â°</span>`;
     }
     lbl.classList.toggle('amber', ovr);
     root.querySelector('.minus').disabled = idx === 0;
@@ -740,6 +782,8 @@ class HeatingThermostatCard extends HTMLElement {
     root.querySelector('.minus').addEventListener('click', () => this._nudge(-1));
     root.querySelector('.plus').addEventListener('click', () => this._nudge(1));
     root.querySelectorAll('.ob').forEach((b) => b.addEventListener('click', () => this._overrideAct(b.dataset.act)));
+    const gb = root.querySelector('.meta.graph');
+    if (gb) gb.addEventListener('click', () => this._openGraph());
     const strip = root.querySelector('.strip.link');
     if (strip) {
       strip.addEventListener('click', () => navigate(this._cfg.schedule_path));
@@ -907,6 +951,11 @@ const THERMO_CSS = `
   .meta span { display: flex; align-items: center; gap: 4px; }
   .meta svg { width: 15px; height: 15px; }
   .meta .hum { color: var(--hc-hum); }
+  .meta.graph { pointer-events: auto; border: 0; border-radius: 16px; padding: 5px 10px 5px 12px; gap: 12px; align-items: center;
+    background: color-mix(in srgb, var(--primary-text-color) 7%, transparent); color: var(--secondary-text-color); font-size: 15px; }
+  .meta.graph:hover { background: color-mix(in srgb, var(--primary-text-color) 12%, transparent); }
+  .meta.graph:active { filter: brightness(0.9); }
+  .meta.graph > svg.i { width: 14px; height: 14px; margin-left: -4px; opacity: 0.8; }
   .pm { position: absolute; bottom: 2%; width: 44px; height: 44px; border-radius: 22px; border: 0; background: var(--hc-panel); font-size: 24px; line-height: 1; display: flex; align-items: center; justify-content: center; }
   .pm.minus { left: 27%; }
   .pm.plus { right: 27%; }
@@ -943,7 +992,7 @@ const THERMO_CSS = `
 
 /* ---------- compact tile (thermostat and hot water, `compact: true`) ---------- */
 
-// A small 270° ring in a 100 x 84 box. Its two ends carry round − / + caps; the
+// A small 270Ã‚Â° ring in a 100 x 84 box. Its two ends carry round Ã¢Ë†â€™ / + caps; the
 // fill runs between the caps' edges, so the last step up or down fills a cap.
 const MINI = { cx: 50, cy: 44, r: 34, cap: 10 };
 const MINI_CAPA = (2 * Math.asin(MINI.cap / (2 * MINI.r)) * 180) / Math.PI;
@@ -1020,6 +1069,560 @@ const MINI_CSS = `
   .mhw svg { width: 26px; height: 26px; }
   .mact { height: 32px; min-width: 104px; padding: 0 14px; border-radius: 16px; border: 0; background: var(--hc-panel); font-size: 13px; font-weight: 500; }
   .override .mact { background: var(--hc-amber); color: #1c1d20; }
+  .mname.link { display: inline-flex; align-items: center; justify-content: center; gap: 1px; cursor: pointer; outline: none; position: relative; padding: 0 2px; }
+  .mname.link::before { content: ''; position: absolute; inset: -8px -10px; }
+  .mname.link svg { width: 14px; height: 14px; flex: none; color: var(--secondary-text-color); }
+  .mname.link:focus-visible { box-shadow: 0 0 0 2px var(--primary-color); border-radius: 4px; }
+  .mname.link:active { opacity: 0.7; }
+  .mname .mtxt { overflow: hidden; text-overflow: ellipsis; }
+`;
+
+/* ======================================================================
+ * Day graph: temperature, humidity and heating over a day, in a sheet that
+ * the thermostat card opens. Like Tado's graph: the area under the temperature
+ * is shaded while the room was heating, darker the more the valve was open.
+ * ==================================================================== */
+
+const GRAPH_BACK_DAYS = 9; // the recorder keeps 10 days by default
+const GRAPH_H = 250;
+const G_TOP = 30; // upper reference line
+const G_BOT = 194; // lower reference line
+const WX_MDI = {
+  'clear-night': 'weather-night',
+  cloudy: 'weather-cloudy',
+  exceptional: 'alert-circle-outline',
+  fog: 'weather-fog',
+  hail: 'weather-hail',
+  lightning: 'weather-lightning',
+  'lightning-rainy': 'weather-lightning-rainy',
+  partlycloudy: 'weather-partly-cloudy',
+  pouring: 'weather-pouring',
+  rainy: 'weather-rainy',
+  snowy: 'weather-snowy',
+  'snowy-rainy': 'weather-snowy-rainy',
+  sunny: 'weather-sunny',
+  windy: 'weather-windy',
+  'windy-variant': 'weather-windy-variant',
+};
+function wxIcon(cond, d) {
+  const night = d.getHours() < 7 || d.getHours() >= 17;
+  if (night && cond === 'partlycloudy') return 'mdi:weather-night-partly-cloudy';
+  if (night && cond === 'sunny') return 'mdi:weather-night';
+  return WX_MDI[cond] ? `mdi:${WX_MDI[cond]}` : null;
+}
+
+// Where the graph's data comes from. Without a `graph:` block, the thermostat
+// entity's own attributes are used; `graph: false` turns the graph off.
+function graphSources(cfg) {
+  if (cfg.graph === false) return null;
+  const g = cfg.graph && typeof cfg.graph === 'object' ? cfg.graph : {};
+  const pick = (k) => (g[k] === undefined ? cfg.entity : g[k] || null);
+  return {
+    temperature: pick('temperature'),
+    humidity: pick('humidity'),
+    heating: pick('heating'),
+    demand: g.demand || null,
+    outside: g.outside || null,
+    weather: g.weather || null,
+  };
+}
+
+const isClimate = (id) => !!id && id.startsWith('climate.');
+const histTime = (e) => (e.lu ?? e.lc ?? 0) * 1000;
+const graphCache = new Map();
+
+async function loadGraphDay(hass, src, start, end) {
+  const ids = [...new Set(Object.values(src).filter(Boolean))];
+  const q = (entity_ids, attrs) =>
+    entity_ids.length
+      ? hass.callWS({
+          type: 'history/history_during_period',
+          start_time: new Date(start).toISOString(),
+          end_time: new Date(end).toISOString(),
+          entity_ids,
+          include_start_time_state: true,
+          significant_changes_only: false,
+          minimal_response: !attrs,
+          no_attributes: !attrs,
+        })
+      : Promise.resolve({});
+  const [a, b] = await Promise.all([q(ids.filter(isClimate), true), q(ids.filter((i) => !isClimate(i)), false)]);
+  const rows = { ...a, ...b };
+  const num = (id, attr) =>
+    id ? (rows[id] || []).map((e) => [histTime(e), Number(isClimate(id) ? e.a && e.a[attr] : e.s)]) : [];
+  const heatRows = src.heating
+    ? (rows[src.heating] || []).map((e) => [
+        histTime(e),
+        isClimate(src.heating) ? !!e.a && e.a.hvac_action === 'heating' : e.s === 'on' || e.s === 'heating',
+      ])
+    : null;
+  const step = 5 * 60000;
+  const temp = smoothPts(samplePts(num(src.temperature, 'current_temperature'), start, end, step));
+  const hum = src.humidity ? smoothPts(samplePts(num(src.humidity, 'current_humidity'), start, end, step)) : null;
+  const demand = num(src.demand).filter(([, v]) => Number.isFinite(v));
+  const heat = heatRows ? heatIntervals(heatRows, start, end) : null;
+  return {
+    start,
+    end,
+    temp,
+    hum,
+    heat,
+    segs: heat ? heatSegments(heat, demand, !!src.demand) : [],
+    outside: num(src.outside),
+    weather: src.weather ? (rows[src.weather] || []).map((e) => [histTime(e), e.s]) : [],
+  };
+}
+
+// Step-hold samples every `step` ms; unavailable stretches become null (a gap).
+function samplePts(series, start, end, step) {
+  const out = [];
+  let i = 0;
+  let cur = NaN;
+  const at = (t) => {
+    while (i < series.length && series[i][0] <= t) cur = series[i++][1];
+    out.push([t, Number.isFinite(cur) ? cur : null]);
+  };
+  for (let t = start; t < end; t += step) at(t);
+  at(end);
+  return out;
+}
+function smoothPts(pts) {
+  return pts.map(([t, v], i) => {
+    if (v === null) return [t, null];
+    let s = 0;
+    let n = 0;
+    for (let k = i - 1; k <= i + 1; k++) {
+      const p = pts[k];
+      if (p && p[1] !== null) (s += p[1]), n++;
+    }
+    return [t, s / n];
+  });
+}
+function valueAt(series, t) {
+  let v = null;
+  for (const [ts, x] of series) {
+    if (ts > t) break;
+    v = x;
+  }
+  return v;
+}
+function heatIntervals(rows, start, end) {
+  const out = [];
+  let on = null;
+  for (const [t0, v] of rows) {
+    const t = clamp(t0, start, end);
+    if (v && on === null) on = t;
+    else if (!v && on !== null) {
+      if (t > on) out.push([on, t]);
+      on = null;
+    }
+  }
+  if (on !== null && end > on) out.push([on, end]);
+  return out;
+}
+// Split heating periods where Tado's heating demand (valve opening, %) changed.
+// The demand comes from Tado's cloud and lags by up to 30 minutes, so where it
+// still says 0 at the start of a period, the next reading above 0 is used.
+function heatSegments(ivs, demand, hasDemand) {
+  if (!hasDemand) return ivs.map(([a, b]) => ({ a, b, d: null }));
+  const out = [];
+  for (const [a, b] of ivs) {
+    const cuts = [a, ...demand.filter(([t]) => t > a && t < b).map(([t]) => t), b];
+    for (let i = 0; i < cuts.length - 1; i++) {
+      const x = cuts[i];
+      const y = cuts[i + 1];
+      let d = valueAt(demand, x);
+      if (!(d > 0)) {
+        const nx = demand.find(([t, v]) => t > x && t <= y + 35 * 60000 && v > 0);
+        d = nx ? nx[1] : null;
+      }
+      out.push({ a: x, b: y, d });
+    }
+  }
+  return out;
+}
+function graphScale(pts, minSpan) {
+  const f = (pts || []).map((p) => p[1]).filter((v) => v !== null);
+  if (!f.length) return null;
+  let lo = Math.floor(Math.min(...f));
+  let hi = Math.ceil(Math.max(...f));
+  if (hi === Math.max(...f)) hi += 1;
+  while (hi - lo < minSpan) {
+    hi += 1;
+    if (hi - lo < minSpan) lo -= 1;
+  }
+  return { lo, hi };
+}
+const heatOpacity = (d) => (d === null ? 0.42 : 0.18 + 0.52 * (clamp(d, 0, 100) / 100));
+function durText(ms) {
+  const m = Math.round(ms / 60000);
+  if (m < 60) return `${m} min`;
+  return `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+
+class HeatingHistoryDialog extends HTMLElement {
+  show(hass, src, title, current) {
+    this._hass = hass;
+    this._src = src;
+    this._title = title;
+    this._current = current;
+    this._day = 0;
+    this._hover = null;
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}</style>
+      <div class="scrim"></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}: temperature and heating history">
+        <div class="top">
+          <div class="ttl">${esc(title)}</div>
+          <button class="x" aria-label="Close">${icon('close')}</button>
+        </div>
+        <div class="nav">
+          <button class="prev" aria-label="Previous day">${icon('chevl')}</button>
+          <div class="day"></div>
+          <button class="next" aria-label="Next day">${icon('chev')}</button>
+        </div>
+        <div class="read"></div>
+        <div class="wx"></div>
+        <div class="plot"><div class="msg muted">LoadingÃ¢â‚¬Â¦</div></div>
+        <div class="legend">
+          <span><i class="lt"></i>Temperature</span>
+          ${src.humidity ? '<span><i class="lh"></i>Humidity</span>' : ''}
+          ${src.heating ? `<span><i class="lb"></i>Heating${src.demand ? ' (darker: valve more open)' : ''}</span>` : ''}
+        </div>
+      </div>`;
+    const r = this.shadowRoot;
+    r.querySelector('.scrim').addEventListener('click', () => this.close());
+    r.querySelector('.x').addEventListener('click', () => this.close());
+    r.querySelector('.prev').addEventListener('click', () => this._go(1));
+    r.querySelector('.next').addEventListener('click', () => this._go(-1));
+    this._onKey = (e) => {
+      if (e.key === 'Escape') this.close();
+      if (e.key === 'ArrowLeft') this._go(1);
+      if (e.key === 'ArrowRight') this._go(-1);
+    };
+    document.addEventListener('keydown', this._onKey);
+    document.body.appendChild(this);
+    this._ro = new ResizeObserver(() => this._draw());
+    this._ro.observe(r.querySelector('.plot'));
+    r.querySelector('.x').focus();
+    this._load();
+  }
+
+  close() {
+    document.removeEventListener('keydown', this._onKey);
+    if (this._ro) this._ro.disconnect();
+    this.remove();
+  }
+
+  _go(dir) {
+    const d = clamp(this._day + dir, 0, GRAPH_BACK_DAYS);
+    if (d === this._day) return;
+    this._day = d;
+    this._hover = null;
+    this._load();
+  }
+
+  _range() {
+    const now = new Date();
+    const mid = new Date(now.getFullYear(), now.getMonth(), now.getDate() - this._day).getTime();
+    if (this._day > 0) return [mid, new Date(now.getFullYear(), now.getMonth(), now.getDate() - this._day + 1).getTime()];
+    // Today runs from midnight to now (at least the last 6 hours).
+    return [Math.min(mid, now.getTime() - 6 * 3600000), now.getTime()];
+  }
+
+  async _load() {
+    const r = this.shadowRoot;
+    const [start, end] = this._range();
+    const d = new Date(start + 3600000 * 12);
+    r.querySelector('.day').textContent =
+      this._day === 0 ? 'Today' : this._day === 1 ? 'Yesterday' : `${LONG[dayIdx(d)]} ${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })}`;
+    r.querySelector('.prev').disabled = this._day >= GRAPH_BACK_DAYS;
+    r.querySelector('.next').disabled = this._day === 0;
+    const key = `${JSON.stringify(this._src)}|${start}`;
+    const day = this._day;
+    this._data = null;
+    this._draw();
+    try {
+      let data = this._day > 0 && graphCache.get(key);
+      if (!data) {
+        data = await loadGraphDay(this._hass, this._src, start, end);
+        if (this._day > 0) graphCache.set(key, data);
+      }
+      if (day !== this._day) return;
+      this._data = data;
+      this._err = null;
+    } catch (e) {
+      if (day !== this._day) return;
+      this._err = e.message || String(e);
+    }
+    this._draw();
+  }
+
+  _draw() {
+    const r = this.shadowRoot;
+    const plot = r.querySelector('.plot');
+    const data = this._data;
+    if (!data) {
+      plot.innerHTML = `<div class="msg muted">${this._err ? `Couldn't load the history: ${esc(this._err)}` : 'LoadingÃ¢â‚¬Â¦'}</div>`;
+      r.querySelector('.wx').innerHTML = '';
+      r.querySelector('.read').innerHTML = '&nbsp;';
+      return;
+    }
+    const W = Math.max(200, Math.round(plot.clientWidth));
+    const H = GRAPH_H;
+    const { start, end } = data;
+    const X = (t) => ((t - start) / (end - start)) * W;
+    const ts = graphScale(data.temp, 2);
+    const hs = graphScale(data.hum, 4);
+    if (!ts) {
+      plot.innerHTML = '<div class="msg muted">No temperature readings for this day.</div>';
+      r.querySelector('.wx').innerHTML = '';
+      this._readout();
+      return;
+    }
+    const Y = (s) => (v) => G_BOT - ((v - s.lo) / (s.hi - s.lo)) * (G_BOT - G_TOP);
+    const yT = Y(ts);
+    const yH = hs ? Y(hs) : null;
+    const line = (pts, y) => {
+      let d = '';
+      let pen = false;
+      for (const [t, v] of pts) {
+        if (v === null) {
+          pen = false;
+          continue;
+        }
+        d += `${pen ? 'L' : 'M'}${X(t).toFixed(1)} ${y(v).toFixed(1)}`;
+        pen = true;
+      }
+      return d;
+    };
+    // The area under the temperature line, one closed shape per stretch of readings.
+    let area = '';
+    let run = [];
+    const flush = () => {
+      if (run.length > 1) {
+        area += `M${X(run[0][0]).toFixed(1)} ${H}`;
+        for (const [t, v] of run) area += `L${X(t).toFixed(1)} ${yT(v).toFixed(1)}`;
+        area += `L${X(run[run.length - 1][0]).toFixed(1)} ${H}Z`;
+      }
+      run = [];
+    };
+    for (const p of data.temp) p[1] === null ? flush() : run.push(p);
+    flush();
+    const bands = data.segs
+      .map(
+        (s) =>
+          `<rect x="${X(s.a).toFixed(1)}" y="0" width="${Math.max(1, X(s.b) - X(s.a)).toFixed(1)}" height="${H}" fill-opacity="${heatOpacity(s.d).toFixed(2)}"/>`
+      )
+      .join('');
+    // Time ticks on whole hours: every 2 h for a short day, 4 h otherwise.
+    const stepH = (end - start) / 3600000 <= 8 ? 2 : 4;
+    const ticks = [];
+    const t0 = new Date(start);
+    t0.setMinutes(0, 0, 0);
+    for (let t = t0.getTime(); t <= end; t += 3600000) {
+      const dt = new Date(t);
+      if (t < start || dt.getHours() % stepH) continue;
+      const x = X(t);
+      if (x < 26 || x > W - 26) continue;
+      ticks.push({ t, x, dt });
+    }
+    const lbl = (y, cls, txt) => `<text class="${cls}" x="8" y="${y}">${txt}</text>`;
+    plot.innerHTML = `
+      <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">
+        <defs><clipPath id="under"><path d="${area}"/></clipPath></defs>
+        <path class="area" d="${area}"/>
+        <g class="heat" clip-path="url(#under)">${bands}</g>
+        <line class="grid" x1="0" x2="${W}" y1="${G_TOP}" y2="${G_TOP}"/>
+        <line class="grid faint" x1="0" x2="${W}" y1="${(G_TOP + G_BOT) / 2}" y2="${(G_TOP + G_BOT) / 2}"/>
+        <line class="grid" x1="0" x2="${W}" y1="${G_BOT}" y2="${G_BOT}"/>
+        ${yH ? `<path class="hline" d="${line(data.hum, yH)}"/>` : ''}
+        <path class="tline" d="${line(data.temp, yT)}"/>
+        ${lbl(G_TOP - 9, 'tl', `${ts.hi}Ã‚Â°`)}
+        ${hs ? lbl(G_TOP + 19, 'hl', `${hs.hi}%`) : ''}
+        ${lbl(G_BOT - 9, 'tl', `${ts.lo}Ã‚Â°`)}
+        ${hs ? lbl(G_BOT + 19, 'hl', `${hs.lo}%`) : ''}
+        ${ticks.map((k) => `<text class="tick" x="${k.x.toFixed(1)}" y="${H - 8}">${clock(k.dt)}</text>`).join('')}
+        <g class="cursor" style="display:none">
+          <line class="cl" x1="0" x2="0" y1="${G_TOP - 18}" y2="${H}"/>
+          ${yH ? '<circle class="ch" r="4"/>' : ''}
+          <circle class="ct" r="4.5"/>
+        </g>
+      </svg>`;
+    // Outside: weather icon and temperature at each tick.
+    r.querySelector('.wx').innerHTML = ticks
+      .map((k) => {
+        const tv = valueAt(data.outside, k.t);
+        const c = valueAt(data.weather, k.t);
+        const ic = c && wxIcon(c, k.dt);
+        if (!ic && !Number.isFinite(tv)) return '';
+        return `<div class="wxi" style="left:${k.x.toFixed(1)}px">${ic ? `<ha-icon icon="${ic}"></ha-icon>` : ''}${
+          Number.isFinite(tv) ? `<span>${Math.round(tv)}Ã‚Â°</span>` : ''
+        }</div>`;
+      })
+      .join('');
+    r.querySelector('.wx').style.display = data.outside.length || data.weather.length ? '' : 'none';
+    this._geo = { W, X, yT, yH };
+    this._wirePlot(plot.querySelector('svg'));
+    this._readout();
+  }
+
+  _wirePlot(svg) {
+    const at = (e) => {
+      const rc = svg.getBoundingClientRect();
+      const f = clamp((e.clientX - rc.left) / rc.width, 0, 1);
+      this._hover = this._data.start + f * (this._data.end - this._data.start);
+      this._cursor();
+    };
+    const off = () => {
+      this._hover = null;
+      this._cursor();
+    };
+    svg.addEventListener('pointerdown', (e) => {
+      this._down = true;
+      at(e);
+    });
+    svg.addEventListener('pointermove', (e) => (e.pointerType === 'mouse' || this._down) && at(e));
+    svg.addEventListener('pointerup', (e) => {
+      this._down = false;
+      if (e.pointerType !== 'mouse') off();
+    });
+    svg.addEventListener('pointercancel', () => {
+      this._down = false;
+      off();
+    });
+    svg.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && off());
+    this._cursor();
+  }
+
+  _nearest(pts, t) {
+    if (!pts || !pts.length) return null;
+    const i = Math.round(((t - pts[0][0]) / (pts[pts.length - 1][0] - pts[0][0] || 1)) * (pts.length - 1));
+    const p = pts[clamp(i, 0, pts.length - 1)];
+    return p ? p[1] : null;
+  }
+
+  _cursor() {
+    const r = this.shadowRoot;
+    const g = r.querySelector('.cursor');
+    if (!g || !this._geo) return this._readout();
+    const t = this._hover;
+    if (t === null) {
+      g.style.display = 'none';
+      return this._readout();
+    }
+    const { X, yT, yH } = this._geo;
+    const x = X(t);
+    g.style.display = '';
+    g.querySelector('.cl').setAttribute('x1', x);
+    g.querySelector('.cl').setAttribute('x2', x);
+    const tv = this._nearest(this._data.temp, t);
+    const hv = this._nearest(this._data.hum, t);
+    const ct = g.querySelector('.ct');
+    ct.style.display = tv === null ? 'none' : '';
+    if (tv !== null) ct.setAttribute('cx', x), ct.setAttribute('cy', yT(tv));
+    const ch = g.querySelector('.ch');
+    if (ch) {
+      ch.style.display = hv === null ? 'none' : '';
+      if (hv !== null) ch.setAttribute('cx', x), ch.setAttribute('cy', yH(hv));
+    }
+    this._readout();
+  }
+
+  _readout() {
+    const r = this.shadowRoot.querySelector('.read');
+    const data = this._data;
+    if (!data) return;
+    const t = this._hover;
+    if (t === null) {
+      const vals = data.temp.map((p) => p[1]).filter((v) => v !== null);
+      const parts = [];
+      if (data.heat) {
+        const ms = data.heat.reduce((s, [a, b]) => s + (b - a), 0);
+        parts.push(`<span class="rh">${icon('flame')}Heating <b>${ms ? durText(ms) : 'none'}</b></span>`);
+      }
+      if (vals.length) {
+        parts.push(`<span>Low <b>${Math.min(...vals).toFixed(1)}Ã‚Â°</b></span>`);
+        parts.push(`<span>High <b>${Math.max(...vals).toFixed(1)}Ã‚Â°</b></span>`);
+      }
+      r.innerHTML = parts.join('') || '&nbsp;';
+      return;
+    }
+    const tv = this._nearest(data.temp, t);
+    const hv = this._nearest(data.hum, t);
+    const seg = data.segs.find((s) => s.a <= t && t < s.b);
+    let heat = '';
+    if (data.heat) {
+      heat = seg
+        ? `<span class="rh">${icon('flame')}Heating${seg.d !== null ? ` <b>${Math.round(seg.d)}%</b>` : ''}</span>`
+        : '<span>Not heating</span>';
+    }
+    r.innerHTML = `<span><b>${clock(new Date(t))}</b></span>
+      ${tv !== null ? `<span>${icon('therm')}<b>${tv.toFixed(1)}Ã‚Â°</b></span>` : ''}
+      ${hv !== null ? `<span class="rhum">${icon('drop')}<b>${Math.round(hv)}%</b></span>` : ''}
+      ${heat}`;
+  }
+}
+
+function openHistory(hass, cfg, title) {
+  const src = graphSources(cfg);
+  if (!src) return;
+  document.createElement('heating-history-dialog').show(hass, src, title);
+}
+
+const GRAPH_CSS = `
+  :host { position: fixed; inset: 0; z-index: 1000; font-family: var(--ha-font-family-body, var(--mdc-typography-font-family, Roboto, sans-serif)); color: var(--primary-text-color); }
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,0.45); animation: fade .15s ease-out; }
+  .sheet {
+    position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
+    width: min(600px, 100%); box-sizing: border-box; max-height: 100%; overflow-y: auto;
+    background: var(--ha-card-background, var(--card-background-color, #fff));
+    border-radius: 20px 20px 0 0; padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
+    box-shadow: 0 -4px 24px rgba(0,0,0,0.25); animation: rise .2s ease-out;
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  @media (min-width: 640px) {
+    .sheet { top: 50%; bottom: auto; transform: translate(-50%, -50%); border-radius: 20px; animation: fade .15s ease-out; }
+  }
+  @keyframes rise { from { transform: translate(-50%, 40px); opacity: 0; } }
+  @keyframes fade { from { opacity: 0; } }
+  .top { display: flex; align-items: center; justify-content: space-between; }
+  .ttl { font-size: 18px; font-weight: 500; }
+  .x, .nav button { width: 40px; height: 40px; border-radius: 20px; border: 0; background: transparent; display: flex; align-items: center; justify-content: center; }
+  .x:hover, .nav button:hover:not(:disabled) { background: var(--hc-panel); }
+  .x svg, .nav svg { width: 22px; height: 22px; }
+  .nav { display: flex; align-items: center; justify-content: space-between; background: var(--hc-panel); border-radius: 12px; }
+  .day { font-size: 15px; font-weight: 500; }
+  .read { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 16px; min-height: 22px; font-size: 14px; color: var(--secondary-text-color); padding: 4px 0; font-variant-numeric: tabular-nums; }
+  .read span { display: inline-flex; align-items: center; gap: 4px; }
+  .read b { font-weight: 500; color: var(--primary-text-color); }
+  .read svg { width: 15px; height: 15px; }
+  .read .rh, .read .rh b { color: var(--hc-heat); }
+  .read .rhum, .read .rhum b { color: var(--hc-hum); }
+  .wx { position: relative; height: 46px; }
+  .wxi { position: absolute; top: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; font-size: 13px; color: var(--secondary-text-color); }
+  .wxi ha-icon { --mdc-icon-size: 24px; height: 24px; }
+  .plot { position: relative; min-height: ${GRAPH_H}px; margin: 0 -16px; }
+  .plot svg { display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+  .msg { height: ${GRAPH_H}px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 24px; font-size: 14px; }
+  .area { fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .heat rect { fill: var(--hc-heat); }
+  .grid { stroke: color-mix(in srgb, var(--primary-text-color) 40%, transparent); stroke-width: 1; }
+  .grid.faint { stroke: color-mix(in srgb, var(--primary-text-color) 18%, transparent); }
+  .tline { fill: none; stroke: color-mix(in srgb, var(--primary-text-color) 62%, transparent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+  .hline { fill: none; stroke: var(--hc-hum); stroke-width: 2; stroke-dasharray: 5 4; stroke-linejoin: round; }
+  .tl { font-size: 15px; font-weight: 600; fill: var(--primary-text-color); }
+  .hl { font-size: 14px; font-weight: 500; fill: var(--hc-hum); }
+  .tick { font-size: 12px; fill: var(--secondary-text-color); text-anchor: middle; }
+  .cl { stroke: var(--primary-text-color); stroke-width: 1; stroke-dasharray: 3 3; opacity: 0.6; }
+  .ct { fill: var(--primary-text-color); stroke: var(--ha-card-background, var(--card-background-color, #fff)); stroke-width: 2; }
+  .ch { fill: var(--hc-hum); stroke: var(--ha-card-background, var(--card-background-color, #fff)); stroke-width: 2; }
+  .legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 14px; font-size: 12px; color: var(--secondary-text-color); padding-top: 4px; }
+  .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .legend i { display: inline-block; width: 18px; }
+  .legend .lt { border-top: 2.5px solid color-mix(in srgb, var(--primary-text-color) 62%, transparent); }
+  .legend .lh { border-top: 2px dashed var(--hc-hum); }
+  .legend .lb { height: 10px; width: 12px; border-radius: 2px; background: linear-gradient(90deg, color-mix(in srgb, var(--hc-heat) 25%, transparent), color-mix(in srgb, var(--hc-heat) 70%, transparent)); }
 `;
 
 /* ======================================================================
@@ -1167,7 +1770,7 @@ class HeatingScheduleCard extends HTMLElement {
 
   _groupLabel() {
     if (this._mode === 'all') return 'Every day';
-    if (this._mode === 'week') return this._sel === 'wd' ? 'Mon – Fri' : this._sel === 'sat' ? 'Saturday' : 'Sunday';
+    if (this._mode === 'week') return this._sel === 'wd' ? 'Mon Ã¢â‚¬â€œ Fri' : this._sel === 'sat' ? 'Saturday' : 'Sunday';
     return LONG[this._sel];
   }
 
@@ -1201,7 +1804,7 @@ class HeatingScheduleCard extends HTMLElement {
         const bl = copyBlocks(this._days[src]);
         for (let i = 0; i < 5; i++) this._days[i] = copyBlocks(bl);
         this._dirty = true;
-        this._note = `Mon – Fri now use the ${LONG[src]} times. Press Save to keep this.`;
+        this._note = `Mon Ã¢â‚¬â€œ Fri now use the ${LONG[src]} times. Press Save to keep this.`;
       }
       this._sel = today < 5 ? 'wd' : today === 5 ? 'sat' : 'sun';
     } else {
@@ -1217,7 +1820,7 @@ class HeatingScheduleCard extends HTMLElement {
     if (!this._item) {
       this.shadowRoot.innerHTML = `<style>${BASE_CSS}${SCHED_CSS}</style>
         <ha-card><div class="top"><div class="title">${title}</div></div>
-        <div class="muted">${esc(this._err || 'Loading…')}</div></ha-card>`;
+        <div class="muted">${esc(this._err || 'LoadingÃ¢â‚¬Â¦')}</div></ha-card>`;
       return;
     }
     const segs = MODES.map(
@@ -1226,7 +1829,7 @@ class HeatingScheduleCard extends HTMLElement {
     let chips = '';
     if (this._mode === 'week') {
       chips = [
-        ['wd', 'Mon – Fri'],
+        ['wd', 'Mon Ã¢â‚¬â€œ Fri'],
         ['sat', 'Sat'],
         ['sun', 'Sun'],
       ]
@@ -1252,7 +1855,7 @@ class HeatingScheduleCard extends HTMLElement {
       const inUse = this._tab === cur;
       modeHtml = `
         <div class="mtabs">${tabs}</div>
-        <div class="mbanner" style="--mc:${modeColor(this._tab)}">Editing the <b>${this._tab} schedule</b> · ${
+        <div class="mbanner" style="--mc:${modeColor(this._tab)}">Editing the <b>${this._tab} schedule</b> Ã‚Â· ${
           inUse ? 'in use now' : `used when the heating is set to ${this._tab}`
         }</div>`;
     }
@@ -1260,7 +1863,7 @@ class HeatingScheduleCard extends HTMLElement {
       <ha-card>
         <div class="top">
           <div class="title">${title}</div>
-          <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'Saving…' : 'Save'}</button>
+          <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'SavingÃ¢â‚¬Â¦' : 'Save'}</button>
         </div>
         ${modeHtml}
         <div class="segs">${segs}</div>
@@ -1272,7 +1875,7 @@ class HeatingScheduleCard extends HTMLElement {
           <div class="tl"></div>
         </div>
         <button class="add">${icon('plus')}${this._cfg.on_off ? 'Add period' : 'Add heating period'}</button>
-        <div class="hint">Drag the white handles to change times (15-minute steps) · tap a period to ${this._cfg.on_off ? 'delete it' : 'set its temperature'}</div>
+        <div class="hint">Drag the white handles to change times (15-minute steps) Ã‚Â· tap a period to ${this._cfg.on_off ? 'delete it' : 'set its temperature'}</div>
         ${this._dirty ? `<div class="dirty"><span>Unsaved changes</span><button class="undo">Undo</button><button class="save2">Save</button></div>` : ''}
         <dialog class="sheet"></dialog>
       </ha-card>`;
@@ -1371,7 +1974,7 @@ class HeatingScheduleCard extends HTMLElement {
       el.style.top = `${pc(b.s)}%`;
       el.style.height = `${pc(b.e - b.s)}%`;
       el.classList.toggle('compact', ((b.e - b.s) / 1440) * H < 24);
-      el.querySelector('.bt').textContent = `${hhmm(b.s)} – ${hhmm(b.e)}`;
+      el.querySelector('.bt').textContent = `${hhmm(b.s)} Ã¢â‚¬â€œ ${hhmm(b.e)}`;
     });
     tl.querySelectorAll('.hdl').forEach((el) => {
       el.style.top = `${pc(this._bPos(this._bd[Number(el.dataset.j)], blocks))}%`;
@@ -1464,10 +2067,10 @@ class HeatingScheduleCard extends HTMLElement {
     const paint = () => {
       dlg.innerHTML = `
         <div class="grab"></div>
-        <div class="sh-head"><h2>${hhmm(b.s)} – ${hhmm(b.e)}</h2><span class="muted">${esc(this._groupLabel())}</span></div>
+        <div class="sh-head"><h2>${hhmm(b.s)} Ã¢â‚¬â€œ ${hhmm(b.e)}</h2><span class="muted">${esc(this._groupLabel())}</span></div>
         ${this._cfg.on_off ? '' : `<div class="tbox">
-          <button class="tb" data-d="-0.5" aria-label="Half a degree cooler" ${b.t <= T_MIN ? 'disabled' : ''}>−</button>
-          <div class="tv"><span class="muted">Temperature</span><span class="tnum">${b.t.toFixed(1)}°</span></div>
+          <button class="tb" data-d="-0.5" aria-label="Half a degree cooler" ${b.t <= T_MIN ? 'disabled' : ''}>Ã¢Ë†â€™</button>
+          <div class="tv"><span class="muted">Temperature</span><span class="tnum">${b.t.toFixed(1)}Ã‚Â°</span></div>
           <button class="tb" data-d="0.5" aria-label="Half a degree warmer" ${b.t >= T_MAX ? 'disabled' : ''}>+</button>
         </div>`}
         <div class="muted sh-note">To change the times, drag the white handles on the timeline.</div>
@@ -1774,7 +2377,7 @@ class HeatingHotWaterCard extends HTMLElement {
           <div class="bar"><div style="width:${clamp((rem / this._overrideDurMs()) * 100, 0, 100).toFixed(1)}%"></div></div>
           <div class="ovr-txt">At ${clock(fin)} the hot water returns to its ${esc(schedWord(modeOf(this._hass, this._cfg)).replace('On schedule', 'schedule'))}${back}.</div>
           <div class="ovr-btns">
-            <button class="ob" data-act="minus30">−30 min</button>
+            <button class="ob" data-act="minus30">Ã¢Ë†â€™30 min</button>
             <button class="ob" data-act="plus30">+30 min</button>
             <button class="ob main" data-act="end">Back to schedule</button>
           </div>
@@ -1814,9 +2417,9 @@ class HeatingHotWaterCard extends HTMLElement {
       btn = schedOn ? 'Turn on' : 'Turn off';
     } else {
       const nx = sn && sn.next ? when(sn.next.at, now) : null;
-      if (offline) stat = `Unknown · ${esc(this._cfg.offline_label || 'Offline')}`;
+      if (offline) stat = `Unknown Ã‚Â· ${esc(this._cfg.offline_label || 'Offline')}`;
       else if (on) stat = nx && schedOn ? `On until ${nx}` : 'On';
-      else stat = nx && !schedOn ? `Off · on at ${nx}` : 'Off';
+      else stat = nx && !schedOn ? `Off Ã‚Â· on at ${nx}` : 'Off';
       btn = schedOn ? `Turn off ${this._durText()}` : `Boost ${this._durText()}`;
     }
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
@@ -1902,7 +2505,7 @@ const HW_CSS = `
  * and the outside temperature beside it.
  * ==================================================================== */
 
-// Cold blue (15 °C and below), cool teal (18), warm amber (20-21), hot orange (24+).
+// Cold blue (15 Ã‚Â°C and below), cool teal (18), warm amber (20-21), hot orange (24+).
 const HUE_STOPS = [[15, 215], [18, 182], [20, 50], [21.5, 36], [24, 16]];
 function tempHue(t) {
   if (t <= HUE_STOPS[0][0]) return HUE_STOPS[0][1];
@@ -1996,7 +2599,7 @@ class HeatingHouseCard extends HTMLElement {
     const w = c.weather && this._hass.states[c.weather];
     const cond = w ? w.state : null;
     const wx = WX[WX_OF[cond] || 'cloud'];
-    const fmt = (t) => (Number.isFinite(t) ? `${t.toFixed(1)}°` : '–');
+    const fmt = (t) => (Number.isFinite(t) ? `${t.toFixed(1)}Ã‚Â°` : 'Ã¢â‚¬â€œ');
 
     const floorSvg = (f, i, y) => {
       if (!f) return `<rect x="68" y="${y}" width="174" height="52" rx="6" class="room empty"/>`;
@@ -2035,7 +2638,7 @@ class HeatingHouseCard extends HTMLElement {
           <path d="M87 110v18M78 119h18" class="winbar"/>
           <g transform="translate(332 62)" class="wx">${wx}</g>
           <text x="332" y="128" class="otemp" style="fill:${outCol}">${fmt(out)}</text>
-          <text x="332" y="148" class="olbl">Outside${cond && WX_TEXT[cond] ? ` · ${WX_TEXT[cond]}` : ''}</text>
+          <text x="332" y="148" class="olbl">Outside${cond && WX_TEXT[cond] ? ` Ã‚Â· ${WX_TEXT[cond]}` : ''}</text>
         </svg>
       </ha-card>`;
   }
@@ -2245,7 +2848,7 @@ class HeatingModeCard extends HTMLElement {
     const d = this._draft;
     const at = d && d.date && d.time ? new Date(`${d.date}T${d.time}`) : null;
     if (!at || isNaN(at)) {
-      this._err = 'Pick the date and time you’ll be back.';
+      this._err = 'Pick the date and time youÃ¢â‚¬â„¢ll be back.';
       return this._render();
     }
     if (at <= new Date()) {
@@ -2440,6 +3043,7 @@ if (!window.customBadges.some((b) => b.type === 'attention-badge')) {
   });
 }
 
+if (!customElements.get('heating-history-dialog')) customElements.define('heating-history-dialog', HeatingHistoryDialog);
 if (!customElements.get('heating-thermostat-card')) customElements.define('heating-thermostat-card', HeatingThermostatCard);
 if (!customElements.get('heating-house-card')) customElements.define('heating-house-card', HeatingHouseCard);
 if (!customElements.get('heating-hot-water-card')) customElements.define('heating-hot-water-card', HeatingHotWaterCard);
