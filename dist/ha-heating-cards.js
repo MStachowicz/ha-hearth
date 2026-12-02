@@ -23,7 +23,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.7.1';
+const HC_VERSION = '0.7.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1166,7 +1166,7 @@ async function loadGraphDay(hass, src, start, end) {
     temp,
     hum,
     heat,
-    segs: heat ? heatSegments(heat, demand, !!src.demand) : [],
+    segs: heat ? heatSegments(heat, demand, !!src.demand, start, end) : [],
     outside: num(src.outside),
     weather: src.weather ? (rows[src.weather] || []).map((e) => [histTime(e), e.s]) : [],
   };
@@ -1219,24 +1219,52 @@ function heatIntervals(rows, start, end) {
   if (on !== null && end > on) out.push([on, end]);
   return out;
 }
-// Split heating periods where Tado's heating demand (valve opening, %) changed.
-// The demand comes from Tado's cloud and lags by up to 30 minutes, so where it
-// still says 0 at the start of a period, the next reading above 0 is used.
-function heatSegments(ivs, demand, hasDemand) {
-  if (!hasDemand) return ivs.map(([a, b]) => ({ a, b, d: null }));
+// When the room heated, from two sources:
+// - `ivs`: periods from the `heating` entity (exact times; for Tado over HomeKit,
+//   small top-ups with the valve only a few percent open show as idle);
+// - `demand`: Tado's heating demand (valve opening, %) from its cloud, read every
+//   30 minutes, so it catches those top-ups but only to about 30 minutes.
+// A demand reading above 0 counts as heating until the next reading. Where the
+// heating entity saw a heat end inside such a stretch and the next reading is 0,
+// that end wins. The result is split wherever either source changes; each piece
+// has the valve opening `d` (null if unknown) and `src`: 'local' if the heating
+// entity saw it, 'cloud' if only the demand did (its edges are approximate).
+function heatSegments(ivs, demand, hasDemand, start, end) {
+  if (!hasDemand) return ivs.map(([a, b]) => ({ a, b, d: null, src: 'local' }));
+  const dem = [];
+  for (const p of demand) {
+    if (dem.length && dem[dem.length - 1][0] === p[0]) dem[dem.length - 1] = p;
+    else dem.push(p);
+  }
+  const nextPos = (t, until) => {
+    const r = dem.find(([m, v]) => m > t && m <= until && v > 0);
+    return r ? r[1] : null;
+  };
+  const cloud = [];
+  for (let i = 0; i < dem.length; i++) {
+    const [m, v] = dem[i];
+    if (!(v > 0)) continue;
+    const a = Math.max(m, start);
+    let b = i + 1 < dem.length ? dem[i + 1][0] : end;
+    if (i + 1 >= dem.length || !(dem[i + 1][1] > 0)) for (const [, lb] of ivs) if (lb > a && lb < b) b = lb;
+    b = Math.min(b, end);
+    if (b > a) cloud.push([a, b, v]);
+  }
+  const cuts = [...new Set([...ivs.flat(), ...cloud.flatMap(([a, b]) => [a, b])])].sort((x, y) => x - y);
   const out = [];
-  for (const [a, b] of ivs) {
-    const cuts = [a, ...demand.filter(([t]) => t > a && t < b).map(([t]) => t), b];
-    for (let i = 0; i < cuts.length - 1; i++) {
-      const x = cuts[i];
-      const y = cuts[i + 1];
-      let d = valueAt(demand, x);
-      if (!(d > 0)) {
-        const nx = demand.find(([t, v]) => t > x && t <= y + 35 * 60000 && v > 0);
-        d = nx ? nx[1] : null;
-      }
-      out.push({ a: x, b: y, d });
-    }
+  for (let i = 0; i < cuts.length - 1; i++) {
+    const a = cuts[i];
+    const b = cuts[i + 1];
+    const mid = (a + b) / 2;
+    const l = ivs.some(([x, y]) => x <= mid && mid < y);
+    const c = cloud.find(([x, y]) => x <= mid && mid < y);
+    if (!l && !c) continue;
+    let d = c ? c[2] : valueAt(dem, a);
+    if (!(d > 0)) d = nextPos(a, b + 35 * 60000);
+    const src = l ? 'local' : 'cloud';
+    const prev = out[out.length - 1];
+    if (prev && prev.b === a && prev.src === src && prev.d === d) prev.b = b;
+    else out.push({ a, b, d, src });
   }
   return out;
 }
@@ -1252,7 +1280,8 @@ function graphScale(pts, minSpan, margin) {
   }
   return { lo, hi };
 }
-const heatOpacity = (d) => (d === null ? 0.42 : 0.18 + 0.52 * (clamp(d, 0, 100) / 100));
+const heatOpacity = (d) => (d === null ? 0.45 : 0.28 + 0.47 * (clamp(d, 0, 100) / 100));
+const HEAT_FADE = 15 * 60000; // soft edge on each approximate end of a 'cloud' piece
 function durText(ms) {
   const m = Math.round(ms / 60000);
   if (m < 60) return `${m} min`;
@@ -1408,11 +1437,31 @@ class HeatingHistoryDialog extends HTMLElement {
     };
     for (const p of data.temp) p[1] === null ? flush() : run.push(p);
     flush();
+    // Heating bands. A piece only the cloud saw fades in and out over HEAT_FADE at
+    // each end that doesn't touch another piece, since its exact times aren't known.
+    let fades = '';
     const bands = data.segs
-      .map(
-        (s) =>
-          `<rect x="${X(s.a).toFixed(1)}" y="0" width="${Math.max(1, X(s.b) - X(s.a)).toFixed(1)}" height="${H}" fill-opacity="${heatOpacity(s.d).toFixed(2)}"/>`
-      )
+      .map((s, i) => {
+        const op = heatOpacity(s.d).toFixed(2);
+        const softA = s.src === 'cloud' && !data.segs.some((o) => o !== s && o.b === s.a);
+        const softB = s.src === 'cloud' && !data.segs.some((o) => o !== s && o.a === s.b);
+        if (!softA && !softB) {
+          return `<rect x="${X(s.a).toFixed(1)}" y="0" width="${Math.max(1, X(s.b) - X(s.a)).toFixed(1)}" height="${H}" fill-opacity="${op}"/>`;
+        }
+        const half = (s.b - s.a) / 2;
+        const f = Math.min(HEAT_FADE, half);
+        const a0 = softA ? s.a - f : s.a;
+        const b0 = softB ? s.b + f : s.b;
+        const x0 = X(a0);
+        const w = Math.max(1, X(b0) - x0);
+        const pc = (t) => clamp(((X(t) - x0) / w) * 100, 0, 100).toFixed(1);
+        const stop = (o, a) => `<stop offset="${o}%" style="stop-color:var(--hc-heat);stop-opacity:${a}"/>`;
+        fades += `<linearGradient id="fade${i}" x1="0" x2="1" y1="0" y2="0">${softA ? stop(0, 0) : ''}${stop(
+          pc(softA ? s.a + f : s.a),
+          op
+        )}${stop(pc(softB ? s.b - f : s.b), op)}${softB ? stop(100, 0) : ''}</linearGradient>`;
+        return `<rect x="${x0.toFixed(1)}" y="0" width="${w.toFixed(1)}" height="${H}" style="fill:url(#fade${i})"/>`;
+      })
       .join('');
     // Time ticks on whole hours: every 2 h for a short day, 4 h otherwise.
     const stepH = (end - start) / 3600000 <= 8 ? 2 : 4;
@@ -1429,7 +1478,7 @@ class HeatingHistoryDialog extends HTMLElement {
     const lbl = (y, cls, txt) => `<text class="${cls}" x="8" y="${y}">${txt}</text>`;
     plot.innerHTML = `
       <svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" aria-hidden="true">
-        <defs><clipPath id="under"><path d="${area}"/></clipPath></defs>
+        <defs><clipPath id="under"><path d="${area}"/></clipPath>${fades}</defs>
         <path class="area" d="${area}"/>
         <g class="heat" clip-path="url(#under)">${bands}</g>
         <line class="grid" x1="0" x2="${W}" y1="${G_TOP}" y2="${G_TOP}"/>
@@ -1537,8 +1586,9 @@ class HeatingHistoryDialog extends HTMLElement {
       const vals = data.temp.map((p) => p[1]).filter((v) => v !== null);
       const parts = [];
       if (data.heat) {
-        const ms = data.heat.reduce((s, [a, b]) => s + (b - a), 0);
-        parts.push(`<span class="rh">${icon('flame')}Heating <b>${ms ? durText(ms) : 'none'}</b></span>`);
+        const ms = data.segs.reduce((s, x) => s + (x.b - x.a), 0);
+        const about = data.segs.some((x) => x.src === 'cloud') ? 'about ' : '';
+        parts.push(`<span class="rh">${icon('flame')}Heating <b>${ms ? about + durText(ms) : 'none'}</b></span>`);
       }
       if (vals.length) {
         parts.push(`<span>Low <b>${Math.min(...vals).toFixed(1)}°</b></span>`);
@@ -1553,7 +1603,9 @@ class HeatingHistoryDialog extends HTMLElement {
     let heat = '';
     if (data.heat) {
       heat = seg
-        ? `<span class="rh">${icon('flame')}Heating${seg.d !== null ? ` <b>${Math.round(seg.d)}%</b>` : ''}</span>`
+        ? `<span class="rh">${icon('flame')}Heating${seg.d !== null ? ` <b>${Math.round(seg.d)}%</b>` : ''}${
+            seg.src === 'cloud' ? ' <small>approx. time</small>' : ''
+          }</span>`
         : '<span>Not heating</span>';
     }
     r.innerHTML = `<span><b>${clock(new Date(t))}</b></span>
@@ -1597,6 +1649,7 @@ const GRAPH_CSS = `
   .read b { font-weight: 500; color: var(--primary-text-color); }
   .read svg { width: 15px; height: 15px; }
   .read .rh, .read .rh b { color: var(--hc-heat); }
+  .read small { font-size: 11px; font-weight: 400; color: var(--secondary-text-color); }
   .read .rhum, .read .rhum b { color: var(--hc-hum); }
   .wx { position: relative; height: 46px; }
   .wxi { position: absolute; top: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; font-size: 13px; color: var(--secondary-text-color); }
