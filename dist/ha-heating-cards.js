@@ -23,7 +23,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.7.0';
+const HC_VERSION = '0.7.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];

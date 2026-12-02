@@ -33,7 +33,7 @@ During an override the card also shows **Until hh:mm** (with "tomorrow" or the d
 
 ### Day graph
 
-Tapping the temperature and humidity in the dial opens a graph of the room's day, in the style of Tado's:
+Tapping the temperature and humidity in the dial (shown in a light pill) opens a graph of the room's day, in the style of Tado's:
 
 - the temperature as a solid line with the area under it filled, and the humidity as a dashed line, each with its own scale (whole numbers on the top and bottom lines);
 - the area under the temperature shaded while the room was heating, darker the more the valve was open;
