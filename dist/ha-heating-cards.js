@@ -1241,12 +1241,12 @@ function heatSegments(ivs, demand, hasDemand) {
   }
   return out;
 }
-function graphScale(pts, minSpan) {
+// Whole-number reference lines with a little room above and below the line.
+function graphScale(pts, minSpan, margin) {
   const f = (pts || []).map((p) => p[1]).filter((v) => v !== null);
   if (!f.length) return null;
-  let lo = Math.floor(Math.min(...f));
-  let hi = Math.ceil(Math.max(...f));
-  if (hi === Math.max(...f)) hi += 1;
+  let lo = Math.floor(Math.min(...f) - margin);
+  let hi = Math.ceil(Math.max(...f) + margin);
   while (hi - lo < minSpan) {
     hi += 1;
     if (hi - lo < minSpan) lo -= 1;
@@ -1372,8 +1372,8 @@ class HeatingHistoryDialog extends HTMLElement {
     const H = GRAPH_H;
     const { start, end } = data;
     const X = (t) => ((t - start) / (end - start)) * W;
-    const ts = graphScale(data.temp, 2);
-    const hs = graphScale(data.hum, 4);
+    const ts = graphScale(data.temp, 2, 0.2);
+    const hs = graphScale(data.hum, 4, 1);
     if (!ts) {
       plot.innerHTML = '<div class="msg muted">No temperature readings for this day.</div>';
       r.querySelector('.wx').innerHTML = '';
@@ -1611,6 +1611,7 @@ const GRAPH_CSS = `
   .grid.faint { stroke: color-mix(in srgb, var(--primary-text-color) 18%, transparent); }
   .tline { fill: none; stroke: color-mix(in srgb, var(--primary-text-color) 62%, transparent); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
   .hline { fill: none; stroke: var(--hc-hum); stroke-width: 2; stroke-dasharray: 5 4; stroke-linejoin: round; }
+  .tl, .hl { paint-order: stroke; stroke: var(--ha-card-background, var(--card-background-color, #fff)); stroke-width: 4px; stroke-linejoin: round; }
   .tl { font-size: 15px; font-weight: 600; fill: var(--primary-text-color); }
   .hl { font-size: 14px; font-weight: 500; fill: var(--hc-hum); }
   .tick { font-size: 12px; fill: var(--secondary-text-color); text-anchor: middle; }
