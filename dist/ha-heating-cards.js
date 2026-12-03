@@ -12,6 +12,10 @@
  *   custom:heating-mode-card        Home / Away / Holiday, with a return time for Holiday.
  *   custom:attention-badge          A badge for repairs or devices waiting to be added.
  *   custom:openings-badge           A badge for open windows (or doors), listing them when tapped.
+ *   custom:security-card            The Security tab: status, arming checklist, doors and
+ *                                   windows, how it knows it's you, system, log, settings.
+ *   custom:security-tile            Home view tile: hold to arm Night or disarm, tap in an alarm.
+ *   custom:security-badge           Security state badge.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
@@ -24,7 +28,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.11.0';
+const HC_VERSION = '0.12.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3843,6 +3847,826 @@ if (!window.customCards.some((c) => c.type === 'hold-button-card')) {
     name: 'Hold button',
     description: 'A tile you press and hold to run something, such as unlocking a door; a tap does nothing.',
   });
+}
+
+/* ------------------------------------------------------------------ */
+/* Security: the Security tab card, the Home view tile and the badge   */
+/* ------------------------------------------------------------------ */
+
+// All three read the same config (entity IDs live in the dashboard, not here):
+//   mode (input_select Disarmed/Away/Night), status (input_select Quiet/Warning/Alarm),
+//   stage (input_select, "Shadow" = no chime or siren), armed_at (input_datetime),
+//   trigger (input_text: what opened), warning_timer, siren_timer (timers),
+//   arm_script, disarm_script (scripts taking mode/reason and reason).
+// The tab card also takes: settings {...input_number / input_datetime / input_boolean},
+// people [{entity, name, phone}], doors [{entity, name, floor: 'down' | 'up'}],
+// front_door, unlock_event, last_activity, media [...], system [{entity, name, sub, kind}],
+// settings_path, parts [status, checklist, doors, sources, system, log | settings].
+
+const SEC_COL = { Disarmed: '#4caf50', Away: '#6fa8ff', Night: '#a48be0', Warning: '#f5b041', Alarm: '#ef5350', shadow: '#4db6ac', idle: '#8f8f8f' };
+const SEC_ON = { Away: '#0d1a2b', Night: '#1b1430', Warning: '#1c1408', Alarm: '#ffffff' };
+const SEC_SVG = {
+  shield: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/>',
+  shieldOk: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M8.5 12.5l2.5 2.5 4.5-5"/>',
+  moon: '<path d="M20 14.5A8 8 0 1 1 9.5 4 6.5 6.5 0 0 0 20 14.5z"/>',
+  away: '<path d="M13 4H6v16h7"/><path d="M16 8l4 4-4 4M20 12H10"/>',
+  siren: '<path d="M7 18v-6a5 5 0 0 1 10 0v6"/><path d="M5 18h14v3H5z"/><path d="M12 3v2M4.2 6.2l1.4 1.4M19.8 6.2l-1.4 1.4"/>',
+  alert: '<circle cx="12" cy="12" r="9"/><path d="M12 7.5v5.5M12 16.5v.5"/>',
+  bell: '<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>',
+  phone: '<rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18.5h2"/>',
+  pin: '<path d="M12 21s-6.5-6.2-6.5-11a6.5 6.5 0 0 1 13 0c0 4.8-6.5 11-6.5 11z"/><circle cx="12" cy="10" r="2.3"/>',
+  wifi: '<path d="M2.5 9a14 14 0 0 1 19 0M5.5 12.5a9.5 9.5 0 0 1 13 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19.5" r=".8" fill="currentColor"/>',
+  key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>',
+  button: '<circle cx="12" cy="12" r="8"/><circle cx="12" cy="12" r="3"/>',
+  bulb: '<path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.5 10.9c.6.5 1 1.2 1 2.1h5c0-.9.4-1.6 1-2.1A6 6 0 0 0 12 3z"/>',
+  tv: '<rect x="3" y="5" width="18" height="12" rx="1.5"/><path d="M8 21h8"/>',
+  radio: '<circle cx="12" cy="12" r="2"/><path d="M8 8a5.5 5.5 0 0 0 0 8M16 8a5.5 5.5 0 0 1 0 8M5 5a10 10 0 0 0 0 14M19 5a10 10 0 0 1 0 14"/>',
+  gear: '<circle cx="12" cy="12" r="3"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
+  eye: '<path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/>',
+  door: '<path d="M4 21h16"/><path d="M6 21V3h9v18"/><path d="M15 4l4 1.5V21"/>',
+  doorShut: '<path d="M4 21h16"/><path d="M6 21V3h12v18"/><circle cx="15" cy="12" r=".6" fill="currentColor"/>',
+  window: '<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M12 3v18"/><path d="M12 5l6.5 2.5v9L12 19"/>',
+  windowShut: '<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M12 3v18M3 12h18"/>',
+};
+const secSvg = (n, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${SEC_SVG[n] || ''}</svg>`;
+const isDoorEnt = (e) => /door/.test(e);
+
+function secState(hass, c) {
+  const S = (e) => (e && hass.states[e]) || null;
+  const val = (e) => (S(e) ? S(e).state : null);
+  const mode = val(c.mode) || 'Disarmed';
+  const status = val(c.status) || 'Quiet';
+  const fin = (e) => {
+    const s = S(e);
+    return s && s.state === 'active' && s.attributes.finishes_at ? new Date(s.attributes.finishes_at).getTime() : null;
+  };
+  const armedAt = S(c.armed_at) && S(c.armed_at).attributes.timestamp ? S(c.armed_at).attributes.timestamp * 1000 : null;
+  const modeSince = S(c.mode) ? new Date(S(c.mode).last_changed).getTime() : null;
+  const statusSince = S(c.status) ? new Date(S(c.status).last_changed).getTime() : null;
+  return {
+    mode, status, stage: val(c.stage) || 'Shadow', shadow: (val(c.stage) || 'Shadow') === 'Shadow',
+    armed: mode !== 'Disarmed', urgent: status === 'Warning' || status === 'Alarm',
+    armedAt, modeSince, statusSince, trigger: val(c.trigger) || 'Something',
+    warnEnd: fin(c.warning_timer), sirenEnd: fin(c.siren_timer),
+  };
+}
+
+function secColor(st) {
+  return st.status === 'Warning' ? SEC_COL.Warning : st.status === 'Alarm' ? SEC_COL.Alarm : SEC_COL[st.mode] || SEC_COL.Disarmed;
+}
+
+function sinceText(ms, now = Date.now()) {
+  if (!ms) return '';
+  const d = new Date(ms);
+  const today = new Date(now);
+  today.setHours(0, 0, 0, 0);
+  if (ms >= today.getTime()) return clock(d);
+  if (ms >= today.getTime() - 864e5) return `yesterday ${clock(d)}`;
+  return `${d.getDate()} ${d.toLocaleString('en-GB', { month: 'short' })} ${clock(d)}`;
+}
+
+function mmss(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  return s >= 60 ? `${Math.floor(s / 60)}:${pad(s % 60)}` : String(s);
+}
+
+function secCall(hass, script, data) {
+  const [d, s] = String(script).split('.');
+  return hass.callService(d, s, data);
+}
+
+const userName = (hass) => (hass.user && hass.user.name) || 'someone';
+
+// Press-and-hold on any element with a ring circle inside: the house style (ring on
+// the Smooth curve at 200%, 1.5 s). Calls done() when the hold completes.
+function attachHold(el, done, ms = 1500) {
+  const ease = cubicBezier(...HOLD_DEFAULTS.curve);
+  const circle = el.querySelector('.hring circle');
+  const label = el.querySelector('.hsub');
+  const rest = label ? label.textContent : '';
+  let t = null;
+  let raf = 0;
+  let x0 = 0;
+  let y0 = 0;
+  const draw = (p) => {
+    if (circle) {
+      circle.setAttribute('stroke-dashoffset', (RING_C * (1 - p)).toFixed(2));
+      circle.style.opacity = p > 0.001 ? '1' : '0';
+    }
+  };
+  const stop = (hint) => {
+    if (!t) return;
+    clearTimeout(t);
+    cancelAnimationFrame(raf);
+    t = null;
+    el.classList.remove('holding');
+    draw(0);
+    if (label) label.textContent = hint ? 'Hold a moment longer' : rest;
+    if (hint && label) setTimeout(() => { if (!t) label.textContent = rest; }, 1600);
+  };
+  el.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
+  el.addEventListener('contextmenu', (e) => e.preventDefault());
+  el.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || t || el.disabled) return;
+    x0 = e.clientX;
+    y0 = e.clientY;
+    try { el.setPointerCapture(e.pointerId); } catch (err) { /* not supported */ }
+    el.classList.add('holding');
+    if (label) label.textContent = 'Keep holding…';
+    window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
+    const t0 = performance.now();
+    const step = (now) => {
+      draw(ease(Math.min(1, (now - t0) / ms)));
+      raf = requestAnimationFrame(step);
+    };
+    raf = requestAnimationFrame(step);
+    t = setTimeout(() => {
+      cancelAnimationFrame(raf);
+      t = null;
+      draw(1);
+      el.classList.remove('holding');
+      window.dispatchEvent(new CustomEvent('haptic', { detail: 'success' }));
+      if (label) label.textContent = '…';
+      done();
+    }, ms);
+  });
+  el.addEventListener('pointermove', (e) => { if (t && Math.hypot(e.clientX - x0, e.clientY - y0) > 12) stop(false); });
+  el.addEventListener('pointerup', () => stop(true));
+  el.addEventListener('pointercancel', () => stop(false));
+  el.addEventListener('lostpointercapture', () => stop(false));
+  el.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+      e.preventDefault();
+      done();
+    }
+  });
+}
+
+const holdRing = (color) =>
+  `<svg class="hring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20" stroke="${color}" stroke-dasharray="${RING_C.toFixed(2)}" stroke-dashoffset="${RING_C.toFixed(2)}"/></svg>`;
+
+const SEC_CSS = `
+  :host { display: block; }
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+  ha-card { padding: 16px; display: flex; flex-direction: column; gap: 10px; }
+  h2 { margin: 0; font-size: 16px; font-weight: 500; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  svg.i { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  svg.s { width: 16px; height: 16px; }
+  .row { display: flex; align-items: center; gap: 12px; min-height: 44px; }
+  .ic { width: 36px; height: 36px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none;
+        background: color-mix(in srgb, var(--primary-text-color) 7%, transparent); color: var(--secondary-text-color); }
+  .ic.warn { color: #f5b041; background: rgba(245,176,65,0.15); }
+  .ic.bad { color: #ef5350; background: rgba(239,83,80,0.15); }
+  .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .nm { font-size: 14px; }
+  .b { font-weight: 500; }
+  .sub { font-size: 12px; color: var(--secondary-text-color); line-height: 1.35; }
+  .chip { font-size: 11px; line-height: 16px; padding: 2px 8px; border-radius: 999px; white-space: nowrap;
+          background: color-mix(in srgb, var(--primary-text-color) 9%, transparent); color: var(--secondary-text-color); }
+  .chip.ok { color: #4caf50; } .chip.warn { color: #f5b041; background: rgba(245,176,65,0.16); }
+  .chip.bad { color: #ef5350; background: rgba(239,83,80,0.16); } .chip.on { color: var(--primary-text-color); }
+  .grp { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--secondary-text-color); margin: 6px 0 0; }
+  button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
+  /* status */
+  .hero { display: flex; align-items: center; gap: 14px; }
+  .badge { width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none; box-sizing: border-box; }
+  .badge svg.i { width: 28px; height: 28px; }
+  .title { margin: 0; font-size: 24px; font-weight: 500; }
+  .gear { width: 44px; height: 44px; border-radius: 50%; border: 0; background: none; display: flex; align-items: center; justify-content: center; color: var(--secondary-text-color); }
+  .bar { position: relative; height: 10px; border-radius: 5px; background: color-mix(in srgb, var(--primary-text-color) 9%, transparent); overflow: hidden; }
+  .bar span { position: absolute; top: 0; bottom: 0; }
+  .bar .now { width: 2px; top: -2px; bottom: -2px; background: var(--primary-text-color); }
+  .ticks { display: flex; justify-content: space-between; font-size: 11px; color: var(--secondary-text-color); }
+  .btns { display: flex; gap: 10px; }
+  .hb { flex: 1; display: flex; align-items: center; gap: 10px; height: 64px; padding: 0 12px; border-radius: 12px; text-align: left;
+        background: color-mix(in srgb, var(--primary-text-color) 5%, transparent); border: 1px solid var(--divider-color, rgba(127,127,127,0.25));
+        user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; }
+  .hb.holding { border-color: var(--c); }
+  .hb.holding .hsub { color: var(--c); font-weight: 500; }
+  .hic { position: relative; width: 40px; height: 40px; border-radius: 50%; display: flex; align-items: center; justify-content: center; flex: none;
+         background: color-mix(in srgb, var(--c) 16%, transparent); color: var(--c); }
+  .hring { position: absolute; inset: -3px; width: 46px; height: 46px; transform: rotate(-90deg); pointer-events: none; overflow: visible; }
+  .hring circle { fill: none; stroke-width: 3; stroke-linecap: round; opacity: 0; }
+  .shadow { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 10px; background: rgba(77,182,172,0.12); border: 1px solid rgba(77,182,172,0.35); }
+  .shadow .sub { color: var(--primary-text-color); }
+  .count { position: relative; width: 168px; height: 168px; align-self: center; }
+  .count svg { width: 168px; height: 168px; transform: rotate(-90deg); }
+  .count div { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .big { font-size: 52px; font-weight: 500; line-height: 1; font-variant-numeric: tabular-nums; }
+  .act { height: 56px; border-radius: 12px; border: 0; font-size: 17px; font-weight: 500; }
+  .act2 { height: 56px; border-radius: 12px; background: transparent; font-size: 15px; }
+  .left { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 12px; border-radius: 10px; background: rgba(239,83,80,0.14); }
+  .step { display: flex; gap: 12px; align-items: flex-start; }
+  .num { width: 24px; height: 24px; border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 500; }
+  /* log */
+  .fl { display: flex; gap: 6px; flex-wrap: wrap; }
+  .fc { font-size: 13px; height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--divider-color, rgba(127,127,127,0.3)); background: transparent; color: var(--primary-text-color); }
+  .fc.on { background: var(--primary-text-color); color: var(--card-background-color, #1c1c1c); border-color: var(--primary-text-color); }
+  .le { display: flex; gap: 12px; padding: 10px 0; border-top: 1px solid var(--divider-color, rgba(127,127,127,0.15)); }
+  .lt { width: 64px; flex: none; display: flex; flex-direction: column; gap: 2px; font-variant-numeric: tabular-nums; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; margin-top: 4px; flex: none; }
+  .more { align-self: flex-start; height: 36px; padding: 0 14px; border-radius: 18px; border: 1px solid var(--divider-color, rgba(127,127,127,0.3)); background: transparent; font-size: 13px; }
+  /* settings */
+  .srow { display: flex; align-items: center; gap: 10px; min-height: 52px; border-top: 1px solid var(--divider-color, rgba(127,127,127,0.15)); }
+  .stp { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--divider-color, rgba(127,127,127,0.35)); background: transparent; font-size: 18px; line-height: 1; display: flex; align-items: center; justify-content: center; }
+  .stp:disabled { opacity: .35; cursor: default; }
+  .val { min-width: 64px; text-align: center; font-size: 15px; font-variant-numeric: tabular-nums; }
+  .seg { flex: 1; height: 40px; border-radius: 10px; border: 1px solid var(--divider-color, rgba(127,127,127,0.3)); background: transparent; font-size: 13px; }
+  .seg.on { background: #4db6ac; border-color: #4db6ac; color: #0d1f1d; font-weight: 500; }
+  .seg:disabled { opacity: .45; cursor: default; }
+  .tg { width: 52px; height: 32px; border-radius: 16px; border: 0; position: relative; flex: none; background: color-mix(in srgb, var(--primary-text-color) 18%, transparent); }
+  .tg.on { background: #4caf50; }
+  .tg span { position: absolute; top: 4px; left: 4px; width: 24px; height: 24px; border-radius: 50%; background: #fff; transition: left .15s; }
+  .tg.on span { left: 24px; }
+`;
+
+const SEC_PARTS = ['status', 'checklist', 'doors', 'sources', 'system', 'log'];
+
+class SecurityCard extends HTMLElement {
+  setConfig(config) {
+    if (!config || !config.mode || !config.status) throw new Error('security-card: mode and status are required');
+    this._cfg = { parts: SEC_PARTS, ...config };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._filter = this._filter || 'all';
+    this._logN = this._logN || 12;
+    this._sig = null;
+    this._render(true);
+  }
+
+  set hass(hass) {
+    const first = !this._hass;
+    this._hass = hass;
+    const c = this._cfg;
+    if (!c) return;
+    const watch = [c.mode, c.status, c.trigger, c.warning_timer, c.siren_timer, c.stage, c.armed_at].map((e) => hass.states[e] && hass.states[e].last_updated).join('|');
+    if (first || watch !== this._watch) {
+      this._watch = watch;
+      if (this._has('log')) this._loadLog();
+      if (this._has('status')) this._loadToday();
+    }
+    this._render();
+  }
+
+  connectedCallback() {
+    clearInterval(this._tick);
+    this._tick = setInterval(() => {
+      if (!this._hass) return;
+      const st = secState(this._hass, this._cfg);
+      if (st.urgent || this._has('checklist')) this._render();
+    }, 1000);
+    clearInterval(this._slow);
+    this._slow = setInterval(() => {
+      if (!this._hass) return;
+      if (this._has('log')) this._loadLog();
+      if (this._has('status')) this._loadToday();
+    }, 120000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    clearInterval(this._slow);
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  _has(p) {
+    return (this._cfg.parts || SEC_PARTS).includes(p);
+  }
+
+  async _loadLog() {
+    const c = this._cfg;
+    const start = new Date(Date.now() - (c.log_days || 3) * 864e5);
+    try {
+      const r = await this._hass.callWS({ type: 'logbook/get_events', start_time: start.toISOString(), end_time: new Date().toISOString(), entity_ids: [c.mode] });
+      this._log = (r || []).filter((e) => e.message && !('state' in e)).map((e) => ({ when: e.when * 1000, text: e.message })).sort((a, b) => b.when - a.when);
+    } catch (e) {
+      this._log = [];
+    }
+    this._render(true);
+  }
+
+  async _loadToday() {
+    const c = this._cfg;
+    const mid = new Date();
+    mid.setHours(0, 0, 0, 0);
+    try {
+      const r = await this._hass.callWS({ type: 'history/history_during_period', start_time: mid.toISOString(), end_time: new Date().toISOString(), entity_ids: [c.mode], minimal_response: true, no_attributes: true, include_start_time_state: true });
+      this._today = ((r && r[c.mode]) || []).map((x) => ({ s: x.s, t: Math.max(mid.getTime(), (x.lc || x.lu) * 1000) }));
+    } catch (e) {
+      this._today = [];
+    }
+    this._render(true);
+  }
+
+  _render(force) {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    if (this.shadowRoot.querySelector('.hb.holding')) return; // never redraw under a finger
+    const parts = this._cfg.parts || SEC_PARTS;
+    const html = parts.map((p) => (this[`_${p}`] ? this[`_${p}`]() : '')).join('');
+    if (!force && html === this._last) return;
+    this._last = html;
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${SEC_CSS}</style><div class="stack">${html}</div>`;
+    this._wire();
+  }
+
+  _wire() {
+    const root = this.shadowRoot;
+    root.querySelectorAll('[data-hold]').forEach((el) => attachHold(el, () => this._act(el.dataset.hold)));
+    root.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', () => this._act(el.dataset.act, el.dataset)));
+  }
+
+  async _act(what, data = {}) {
+    const c = this._cfg;
+    const h = this._hass;
+    const who = userName(h);
+    const where = c.where || 'the Security tab';
+    try {
+      if (what === 'night') await secCall(h, c.arm_script, { mode: 'Night', reason: `Held on ${where} (${who}).` });
+      else if (what === 'away') await secCall(h, c.arm_script, { mode: 'Away', reason: `Armed by hand on ${where} (${who}).` });
+      else if (what === 'disarm') await secCall(h, c.disarm_script, { reason: `Held Disarm on ${where} (${who}).` });
+      else if (what === 'stop') await secCall(h, c.disarm_script, { reason: `Disarm tapped on ${where} (${who}).` });
+      else if (what === 'silence') await h.callService('timer', 'finish', { entity_id: c.siren_timer });
+      else if (what === 'settings') navigate(c.settings_path || `${location.pathname.replace(/\/[^/]*$/, '')}/security-settings`);
+      else if (what === 'filter') { this._filter = data.f; this._render(true); }
+      else if (what === 'more') { this._logN += 20; this._render(true); }
+      else if (what === 'num') {
+        const s = h.states[data.e];
+        if (!s) return;
+        const a = s.attributes;
+        const v = Math.min(Number(a.max), Math.max(Number(a.min), Number(s.state) + Number(data.d) * Number(a.step || 1)));
+        await h.callService('input_number', 'set_value', { entity_id: data.e, value: v });
+      } else if (what === 'time') {
+        const s = h.states[data.e];
+        if (!s) return;
+        const m = (parseHM(s.state) + Number(data.d) * 15 + 1440) % 1440;
+        await h.callService('input_datetime', 'set_datetime', { entity_id: data.e, time: `${hhmm(m)}:00` });
+      } else if (what === 'toggle') await h.callService('input_boolean', 'toggle', { entity_id: data.e });
+    } catch (e) {
+      this._err = `Didn't work: ${e.message || e}`;
+      this._render(true);
+      setTimeout(() => { this._err = null; this._render(true); }, 6000);
+    }
+  }
+
+  /* ---------- status ---------- */
+
+  _todayBar(st) {
+    const mid = new Date();
+    mid.setHours(0, 0, 0, 0);
+    const t0 = mid.getTime();
+    const now = Date.now();
+    const pts = (this._today || []).slice();
+    if (!pts.length) pts.push({ s: st.mode, t: t0 });
+    const segs = [];
+    const tot = { Away: 0, Night: 0 };
+    pts.forEach((p, i) => {
+      const end = i + 1 < pts.length ? pts[i + 1].t : now;
+      if (p.s === 'Away' || p.s === 'Night') {
+        tot[p.s] += end - p.t;
+        segs.push(`<span style="left:${((p.t - t0) / 864e3).toFixed(2)}%;width:${(((end - p.t) / 864e3) || 0).toFixed(2)}%;background:${SEC_COL[p.s]}"></span>`);
+      }
+    });
+    const dur = (ms) => {
+      const m = Math.round(ms / 60000);
+      return m >= 60 ? `${Math.floor(m / 60)} h ${m % 60} m` : `${m} m`;
+    };
+    const sum = ['Away', 'Night'].filter((k) => tot[k] > 60000).map((k) => `${k} ${dur(tot[k])}`).join(' · ') || 'Disarmed all day';
+    return `<div style="display:flex;flex-direction:column;gap:6px">
+      <div class="sub" style="display:flex;justify-content:space-between"><span>Today</span><span>${esc(sum)}</span></div>
+      <div class="bar">${segs.join('')}<span class="now" style="left:${((now - t0) / 864e3).toFixed(2)}%"></span></div>
+      <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div></div>`;
+  }
+
+  _status() {
+    const h = this._hass;
+    const c = this._cfg;
+    const st = secState(h, c);
+    const col = secColor(st);
+    const err = this._err ? `<div class="sub" style="color:#ef5350">${esc(this._err)}</div>` : '';
+    const shadow = st.shadow
+      ? `<div class="shadow">${secSvg('eye', 'i s')}<div class="sub"><b>Shadow mode.</b> The siren and chime stay silent. Whenever they'd go off, both phones get a critical alert instead.</div></div>`
+      : '';
+    const people = (c.people || []).filter((p) => h.states[p.entity]);
+    const home = people.filter((p) => h.states[p.entity].state === 'home').map((p) => p.name);
+    const homeText = !people.length ? '' : home.length === people.length ? "You're both home" : home.length ? `${home.join(' and ')} is home` : "You're both out";
+    if (st.status === 'Warning') {
+      const total = Number((h.states[c.settings && c.settings[`${st.mode.toLowerCase()}_warning_time`]] || {}).state) || 20;
+      const left = st.warnEnd ? st.warnEnd - Date.now() : 0;
+      const C = 2 * Math.PI * 74;
+      const off = C * (1 - clamp(left / (total * 1000), 0, 1));
+      return `<ha-card style="border:1px solid ${col};text-align:center;gap:16px;align-items:center">
+        <span class="chip warn">Warning · ${esc(st.mode)}</span>
+        <div class="count"><svg viewBox="0 0 168 168" aria-hidden="true"><circle cx="84" cy="84" r="74" fill="none" stroke="rgba(245,176,65,0.18)" stroke-width="10"/>
+          <circle cx="84" cy="84" r="74" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg>
+          <div><span class="big">${mmss(left)}</span><span class="sub">seconds</span></div></div>
+        <div><div class="title" style="font-size:22px">${esc(st.trigger)} opened</div>
+          <div class="sub" style="font-size:13px">${st.statusSince ? clock(new Date(st.statusSince)) : ""} · full alarm in ${mmss(left)} s unless disarmed</div></div>
+        <button class="act" data-act="stop" style="align-self:stretch;background:${col};color:${SEC_ON.Warning}">Disarm</button>
+        <div class="sub">One tap during a warning or alarm.</div>${shadow}${err}</ha-card>`;
+    }
+    if (st.status === 'Alarm') {
+      const left = st.sirenEnd ? st.sirenEnd - Date.now() : 0;
+      return `<ha-card style="border:1px solid ${col};gap:16px">
+        <div class="hero"><div class="badge" style="background:${col};color:#fff;box-shadow:0 0 0 8px rgba(239,83,80,0.22)">${secSvg('siren')}</div>
+          <div class="grow"><h1 class="title" style="font-weight:700">Alarm</h1><div class="sub" style="font-size:13px">${esc(st.trigger)} · not disarmed in time</div></div></div>
+        <div class="left"><span class="nm">${st.shadow ? 'Siren would stop in' : 'Siren stops in'}</span><span style="font-size:22px;font-weight:500;font-variant-numeric:tabular-nums">${mmss(left)}</span></div>
+        <div class="btns"><button class="act" data-act="stop" style="flex:1;background:${col};color:#fff">Disarm</button>
+          <button class="act2" data-act="silence" style="flex:1;border:1px solid rgba(239,83,80,0.6);color:#ef7a77">Silence siren</button></div>
+        <div class="sub">Silence ends the alarm but stays armed.</div>${shadow}${err}</ha-card>`;
+    }
+    let head;
+    let btns;
+    if (!st.armed) {
+      head = `<div class="badge" style="border:3px solid ${col};color:${col}">${secSvg('shieldOk')}</div>
+        <div class="grow"><h1 class="title">Disarmed</h1><div class="sub" style="font-size:13px">${esc([homeText, st.modeSince ? `since ${sinceText(st.modeSince)}` : ''].filter(Boolean).join(' · '))}</div></div>`;
+      btns = `<div class="btns">
+        <button class="hb" data-hold="night" style="--c:${SEC_COL.Night}" aria-label="Night: hold to arm"><span class="hic">${holdRing(SEC_COL.Night)}${secSvg('moon')}</span><span class="grow"><span class="nm b">Night</span><span class="sub hsub">Hold to arm</span></span></button>
+        <button class="hb" data-hold="away" style="--c:${SEC_COL.Away}" aria-label="Away: hold to arm"><span class="hic">${holdRing(SEC_COL.Away)}${secSvg('away')}</span><span class="grow"><span class="nm b">Away</span><span class="sub hsub">Hold to arm now</span></span></button></div>`;
+    } else {
+      const sub = st.mode === 'Night' ? 'Downstairs armed' : homeText;
+      head = `<div class="badge" style="background:${col};color:${SEC_ON[st.mode]}">${secSvg(st.mode === 'Night' ? 'moon' : 'shield')}</div>
+        <div class="grow"><h1 class="title">${st.mode === 'Night' ? 'Night' : 'Armed · Away'}</h1><div class="sub" style="font-size:13px">${esc([sub, st.modeSince ? `since ${sinceText(st.modeSince)}` : ''].filter(Boolean).join(' · '))}</div></div>`;
+      btns = `<button class="hb" data-hold="disarm" style="--c:${SEC_COL.Disarmed}" aria-label="Disarm: hold"><span class="hic">${holdRing(SEC_COL.Disarmed)}${secSvg('shield')}</span><span class="grow"><span class="nm b">Disarm</span><span class="sub hsub">Hold${st.mode === 'Away' ? ' · or just come home: it disarms by itself' : ''}</span></span></button>`;
+    }
+    const nightEnd = c.settings && h.states[c.settings.night_end] ? h.states[c.settings.night_end].state.slice(0, 5) : null;
+    const note = st.mode === 'Night' && nightEnd ? `<div class="sub">Ends at ${nightEnd} at the latest, or as soon as one of you is up.</div>` : '';
+    return `<ha-card style="gap:14px${st.armed ? `;border:1px solid color-mix(in srgb, ${col} 50%, transparent)` : ''}">
+      <div class="hero">${head}<button class="gear" data-act="settings" aria-label="Security settings">${secSvg('gear')}</button></div>
+      ${this._todayBar(st)}${note}${btns}${shadow}${err}</ha-card>`;
+  }
+
+  /* ---------- arming checklist / what's watched ---------- */
+
+  _doorItems() {
+    const h = this._hass;
+    return (this._cfg.doors || []).map((d) => {
+      const s = h.states[d.entity];
+      return { ...d, open: !!s && s.state === 'on', off: !s || s.state === 'unavailable', since: s ? new Date(s.last_changed).getTime() : null };
+    });
+  }
+
+  _checklist() {
+    const h = this._hass;
+    const c = this._cfg;
+    const st = secState(h, c);
+    const doors = this._doorItems();
+    if (st.armed) {
+      const watched = doors.filter((d) => st.mode === 'Away' || d.floor === 'down');
+      const leftOut = watched.filter((d) => d.open && st.armedAt && d.since < st.armedAt);
+      const opened = watched.filter((d) => d.open && !leftOut.includes(d));
+      const free = st.mode === 'Night' ? doors.filter((d) => d.floor !== 'down') : [];
+      const wt = (m) => Number((h.states[c.settings && c.settings[`${m}_warning_time`]] || {}).state) || 20;
+      const m = st.mode.toLowerCase();
+      const ws = Number((h.states[c.settings && c.settings[`${m}_warning_siren`]] || {}).state) || 0;
+      const wc = Number((h.states[c.settings && c.settings[`${m}_warning_chime`]] || {}).state) || 0;
+      const as = Number((h.states[c.settings && c.settings[`${m}_alarm_siren`]] || {}).state) || 100;
+      const mins = Number((h.states[c.settings && c.settings.siren_minutes] || {}).state) || 10;
+      const lights = h.states[c.settings && c.settings.alarm_lights] && h.states[c.settings.alarm_lights].state === 'on';
+      const col = SEC_COL[st.mode];
+      return `<ha-card><h2>Watching <span class="chip">${watched.length - leftOut.length} of ${watched.length}</span></h2>
+        <div class="row"><span class="ic" style="color:${col};background:color-mix(in srgb, ${col} 16%, transparent)">${secSvg('doorShut')}</span>
+          <span class="grow"><span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : 'All shut, apart from anything left out below'}</span></span></div>
+        ${leftOut.map((d) => `<div class="row"><span class="ic warn">${secSvg(isDoorEnt(d.entity) ? 'door' : 'window')}</span><span class="grow"><span class="nm">${esc(d.name)}</span><span class="sub" style="color:#f5b041">Left out: open when it armed. It joins as soon as it's shut.</span></span></div>`).join('')}
+        ${free.length ? `<div class="row"><span class="ic">${secSvg('window')}</span><span class="grow"><span class="nm">Upstairs, ${free.length}</span><span class="sub">Not armed at night: free to open on a hot night</span></span><span class="chip">Not armed</span></div>` : ''}
+        <h2 style="margin-top:8px">If something opens</h2>
+        <div class="step"><span class="num" style="background:rgba(245,176,65,0.18);color:#f5b041">1</span><div class="grow"><span class="nm">Warning, ${wt(m)} s</span><span class="sub">${wc ? `Chime at ${wc}%` : 'No chime'}${ws ? `, siren at ${ws}%` : ', no siren'}, and a critical alert to both phones with Disarm.${st.shadow ? ' Shadow mode: the alert only.' : ''}</span></div></div>
+        <div class="step"><span class="num" style="background:rgba(239,83,80,0.2);color:#ef7a77">2</span><div class="grow"><span class="nm">Alarm</span><span class="sub">Siren at ${as}%${lights ? ' and every light on' : ''}. The siren stops after ${mins} min.${st.shadow ? ' Shadow mode: a critical alert instead.' : ''}</span></div></div>
+        <div class="step"><span class="num">3</span><div class="grow"><span class="nm">Stays armed</span><span class="sub">Anything still open is left out until it's shut.</span></div></div></ha-card>`;
+    }
+    // Disarmed: what Away is waiting for.
+    const people = (c.people || []).filter((p) => h.states[p.entity]);
+    const zoneOutSince = (() => {
+      const z = h.states['zone.home'];
+      return z && Number(z.state) === 0 ? new Date(z.last_changed).getTime() : null;
+    })();
+    const fd = h.states[c.front_door];
+    const fdAt = fd ? new Date(fd.last_changed).getTime() : null;
+    const la = h.states[c.last_activity];
+    const laAt = la && la.attributes.timestamp ? la.attributes.timestamp * 1000 : 0;
+    const onNow = (c.media || []).filter((e) => h.states[e] && !["off", "standby", "unavailable", "unknown"].includes(h.states[e].state)).concat((c.sonos || []).filter((e) => h.states[e] && h.states[e].state === "playing"));
+    const openNow = doors.filter((d) => d.open);
+    const armAfter = Number((h.states[c.settings && c.settings.arm_after] || {}).state) || 3;
+    const row = (icon, name, sub, chip, cls = '', icls = '') =>
+      `<div class="row"><span class="ic ${icls}">${secSvg(icon)}</span><span class="grow"><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></span><span class="chip ${cls}">${esc(chip)}</span></div>`;
+    const rows = people.map((p) => {
+      const out = h.states[p.entity].state !== 'home';
+      return row('phone', `${p.name} is out`, `${out ? 'Out' : 'Home'} · ${p.phone || 'phone'} (GPS)`, out ? 'Yes' : 'Not yet', out ? 'ok' : '');
+    });
+    const doorOk = zoneOutSince && fdAt && zoneOutSince - fdAt < 600000;
+    rows.push(row('door', 'You left through the front door', fdAt ? `Last used ${sinceText(fdAt)} · must be in the 10 min before you're both out` : 'No reading', doorOk ? 'Yes' : 'Waiting', doorOk ? 'ok' : ''));
+    const actOk = zoneOutSince ? laAt < zoneOutSince : null;
+    rows.push(row('bulb', 'Nothing switched by hand since', laAt ? `Last switched by hand ${sinceText(laAt)}` : 'Nothing switched by hand yet', actOk ? 'Yes' : zoneOutSince ? 'No' : 'Waiting', actOk ? 'ok' : ''));
+    const names = onNow.map((e) => (h.states[e].attributes.friendly_name || e));
+    rows.push(row('tv', 'TV, PS5 and Sonos off', names.length ? `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} on` : 'All off', names.length ? 'Not yet' : 'Yes', names.length ? '' : 'ok'));
+    rows.push(row(openNow.length ? 'window' : 'windowShut', 'Doors and windows shut', openNow.length ? `${openNow.map((d) => d.name).join(', ')} open: ${openNow.length > 1 ? 'they' : 'it'}'d be left out until shut` : 'All shut', openNow.length ? 'Left out' : 'Yes', openNow.length ? 'warn' : 'ok', openNow.length ? 'warn' : ''));
+    return `<ha-card><h2>Arms Away by itself when…</h2>${rows.join('')}
+      <div class="sub">Once you've both been out for ${armAfter} min with everything ticked, it arms and tells both phones. If the phones say you're out but something's missing, it asks instead.</div></ha-card>`;
+  }
+
+  /* ---------- doors and windows ---------- */
+
+  _doors() {
+    const h = this._hass;
+    const st = secState(h, this._cfg);
+    const doors = this._doorItems();
+    const open = doors.filter((d) => d.open).length;
+    const item = (d) => {
+      const left = st.armed && d.open && st.armedAt && d.since < st.armedAt && (st.mode === 'Away' || d.floor === 'down');
+      const sub = d.off ? 'Offline' : `${d.open ? 'Open' : 'Closed'} · ${d.open ? `since ${sinceText(d.since)}` : sinceText(d.since)}${left ? ' · left out' : ''}`;
+      const icls = d.off ? 'bad' : d.open ? 'warn' : '';
+      const icon = isDoorEnt(d.entity) ? (d.open ? 'door' : 'doorShut') : d.open ? 'window' : 'windowShut';
+      return `<div class="row"><span class="ic ${icls}">${secSvg(icon)}</span><span class="grow"><span class="nm">${esc(d.name)}</span><span class="sub"${d.open ? ' style="color:#f5b041"' : ''}>${esc(sub)}</span></span></div>`;
+    };
+    const down = doors.filter((d) => d.floor === 'down');
+    const up = doors.filter((d) => d.floor !== 'down');
+    return `<ha-card style="gap:4px"><h2 style="margin-bottom:4px">Doors and windows ${open ? `<span class="chip warn">${open} open</span>` : '<span class="chip ok">All shut</span>'}</h2>
+      <p class="grp">Downstairs · Away and Night</p>${down.map(item).join('')}
+      <p class="grp" style="margin-top:10px">Upstairs · Away only</p>${up.map(item).join('')}</ha-card>`;
+  }
+
+  /* ---------- how it knows it's you ---------- */
+
+  _sources() {
+    const h = this._hass;
+    const c = this._cfg;
+    const ue = h.states[c.unlock_event];
+    const uAt = ue && !['unknown', 'unavailable'].includes(ue.state) ? new Date(ue.state).getTime() : null;
+    const people = (c.people || []).filter((p) => h.states[p.entity]);
+    const la = h.states[c.last_activity];
+    const laAt = la && la.attributes.timestamp ? la.attributes.timestamp * 1000 : 0;
+    const row = (icon, name, sub, chip, cls = '', icls = '') =>
+      `<div class="row"><span class="ic ${icls}">${secSvg(icon)}</span><span class="grow"><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></span><span class="chip ${cls}">${esc(chip)}</span></div>`;
+    return `<ha-card><h2>How it knows it's you</h2>
+      ${row('key', 'Front door unlocked', `Access app, NFC tag, Darya's fingerprint or the Home view button${uAt ? ` · last ${sinceText(uAt)}` : ''}`, 'Disarms')}
+      ${row('pin', 'A phone arrives home', people.map((p) => `${p.name}: ${h.states[p.entity].state === 'home' ? 'home' : 'out'}`).join(' · ') + ' · GPS', 'Disarms')}
+      ${row('wifi', 'A phone joins the home Wi-Fi', 'Not set up yet: needs the Wi-Fi sensor turned on in both phone apps', 'Later', '')}
+      ${row('button', 'Hidden button', 'Not paired yet · double press disarms, hold arms Night', 'To do', 'warn', 'warn')}
+      ${row('bulb', "Someone's busy inside", `A wall switch or the TV (Away, if nothing opened since arming); also the PS5, a Sonos or a phone off charge after 05:00 (Night)${laAt ? ` · last ${sinceText(laAt)}` : ''}`, 'Disarms')}
+      ${row('alert', 'Disarm in the alert', 'Both phones, during a warning or alarm', 'Disarms')}</ha-card>`;
+  }
+
+  /* ---------- system health ---------- */
+
+  _system() {
+    const h = this._hass;
+    const c = this._cfg;
+    const rows = (c.system || []).map((s) => {
+      let ok;
+      let sub = s.sub || '';
+      if (s.kind === 'doors') {
+        const d = this._doorItems();
+        const up = d.filter((x) => !x.off).length;
+        ok = up === d.length;
+        sub = `${up} of ${d.length} reporting`;
+      } else {
+        const st = h.states[s.entity];
+        ok = !!st && st.state !== 'unavailable' && (s.kind !== 'bridge' || st.state === 'on');
+        if (!ok) sub = 'Offline';
+      }
+      return `<div class="row"><span class="ic ${ok ? '' : 'bad'}">${secSvg(s.icon || 'radio')}</span><span class="grow"><span class="nm">${esc(s.name)}</span><span class="sub">${esc(sub)}</span></span><span class="chip ${ok ? 'ok' : 'bad'}">${ok ? 'OK' : 'Offline'}</span></div>`;
+    });
+    return `<ha-card><h2>System</h2>${rows.join('')}<div class="sub">If any of these goes offline for 5 min while armed, both phones are told.</div></ha-card>`;
+  }
+
+  /* ---------- log ---------- */
+
+  _logKind(text) {
+    if (/^Armed Away/.test(text)) return ['arm', SEC_COL.Away];
+    if (/^Armed Night/.test(text)) return ['arm', SEC_COL.Night];
+    if (/^(Disarmed|Night ended)/.test(text)) return [/during the/.test(text) ? 'warn' : 'arm', SEC_COL.Disarmed];
+    if (/^Warning|also opened/.test(text)) return ['warn', SEC_COL.Warning];
+    if (/^(Alarm|Siren)/.test(text)) return ['warn', SEC_COL.Alarm];
+    if (/offline/.test(text)) return ['warn', SEC_COL.Warning];
+    if (/^Didn't/.test(text)) return ['skip', SEC_COL.idle];
+    return ['arm', SEC_COL.idle];
+  }
+
+  _log() {
+    const f = this._filter;
+    const all = (this._log || []).map((e) => {
+      const [kind, color] = this._logKind(e.text);
+      const i = e.text.indexOf(': ');
+      return { ...e, kind, color, title: i > 0 ? e.text.slice(0, i) : e.text, reason: i > 0 ? e.text.slice(i + 2) : '' };
+    });
+    const list = f === 'all' ? all : all.filter((e) => e.kind === f);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    const dayOf = (t) => (t >= today.getTime() ? 'Today' : t >= today.getTime() - 864e5 ? 'Yesterday' : new Date(t).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' }));
+    const chips = [['all', 'All'], ['arm', 'Arming'], ['warn', 'Warnings'], ['skip', 'Skipped']]
+      .map(([k, l]) => `<button class="fc ${f === k ? 'on' : ''}" data-act="filter" data-f="${k}">${l}</button>`).join('');
+    const rows = list.slice(0, this._logN).map((e) => `<div class="le"><div class="lt"><span class="nm">${clock(new Date(e.when))}</span><span class="sub">${dayOf(e.when)}</span></div>
+      <span class="dot" style="background:${e.color}"></span><div class="grow"><span class="nm b">${esc(e.title)}</span>${e.reason ? `<span class="sub">${esc(e.reason)}</span>` : ''}</div></div>`).join('');
+    const empty = this._log ? '<div class="sub" style="padding:8px 0">Nothing yet. Arming, disarming and anything that happens while armed will show here, with why.</div>' : '<div class="sub">Loading…</div>';
+    return `<ha-card><h2>Log</h2><div class="fl">${chips}</div><div style="display:flex;flex-direction:column">${rows || empty}</div>
+      ${list.length > this._logN ? '<button class="more" data-act="more">Show more</button>' : ''}</ha-card>`;
+  }
+
+  /* ---------- settings ---------- */
+
+  _settings() {
+    const h = this._hass;
+    const c = this._cfg;
+    const S = c.settings || {};
+    const st = secState(h, c);
+    const num = (key, label, hint, fmt) => {
+      const e = S[key];
+      const s = h.states[e];
+      if (!s) return '';
+      const v = Number(s.state);
+      const a = s.attributes;
+      return `<div class="srow"><div class="grow"><span class="nm">${esc(label)}</span><span class="sub">${esc(hint)}</span></div>
+        <button class="stp" data-act="num" data-e="${e}" data-d="-1" aria-label="Less" ${v <= a.min ? 'disabled' : ''}>−</button>
+        <span class="val">${esc(fmt(v))}</span>
+        <button class="stp" data-act="num" data-e="${e}" data-d="1" aria-label="More" ${v >= a.max ? 'disabled' : ''}>+</button></div>`;
+    };
+    const pct = (v) => (v === 0 ? 'Off' : `${v}%`);
+    const sec = (v) => `${v} s`;
+    const min = (v) => `${v} min`;
+    const ne = h.states[S.night_end];
+    const lights = h.states[S.alarm_lights];
+    const section = (title, body) => `<ha-card style="gap:4px"><h2 style="margin-bottom:6px">${title}</h2>${body}</ha-card>`;
+    const stages = [['Shadow', 'Shadow'], ['Chime only', 'Chime only'], ['Live', 'Live']]
+      .map(([v, l]) => `<button class="seg ${st.stage === v ? 'on' : ''}" ${st.stage === v ? '' : 'disabled'}>${l}</button>`).join('');
+    return `<ha-card style="gap:10px"><h2>Stage</h2><div style="display:flex;gap:6px">${stages}</div>
+        <div class="sub" style="font-size:13px">${st.shadow ? "Shadow: nothing makes a sound. Whenever the siren or chime would go off, both phones get a critical alert instead, and the log says so. Chime only and Live come later." : 'Everything as set below.'}</div></ha-card>
+      ${section('Away', num('away_warning_time', 'Warning time', 'Before the full alarm', sec) + num('away_warning_siren', 'Warning siren', 'Quiet siren during the warning', pct) + num('away_warning_chime', 'Warning chime', 'Indoor beeps during the warning', pct) + num('away_alarm_siren', 'Alarm siren', 'Full alarm volume', pct))}
+      ${section('Night', num('night_warning_time', 'Warning time', 'Before the full alarm', sec) + num('night_warning_siren', 'Warning siren', 'Off: chime and phones only', pct) + num('night_warning_chime', 'Warning chime', 'Indoor beeps during the warning', pct) + num('night_alarm_siren', 'Alarm siren', 'Full alarm volume', pct)
+        + (ne ? `<div class="srow"><div class="grow"><span class="nm">Night ends at</span><span class="sub">If nothing has ended it sooner</span></div>
+          <button class="stp" data-act="time" data-e="${S.night_end}" data-d="-1" aria-label="Earlier">−</button><span class="val">${esc(ne.state.slice(0, 5))}</span>
+          <button class="stp" data-act="time" data-e="${S.night_end}" data-d="1" aria-label="Later">+</button></div>` : ''))}
+      ${section('Both', num('siren_minutes', 'Siren rings for', 'Then it stops and stays armed', min) + num('arm_after', 'Arm Away after', "You've both been out for", min)
+        + (lights ? `<div class="srow"><div class="grow"><span class="nm">Every light on in an alarm</span><span class="sub">All the lights, full brightness</span></div>
+          <button class="tg ${lights.state === 'on' ? 'on' : ''}" data-act="toggle" data-e="${S.alarm_lights}" aria-label="Every light on in an alarm"><span></span></button></div>` : ''))}
+      ${this._err ? `<div class="sub" style="color:#ef5350">${esc(this._err)}</div>` : ''}`;
+  }
+}
+
+/* ---------- Home view tile: hold to arm Night / disarm, tap in a warning ---------- */
+
+class SecurityTile extends HoldButtonCard {
+  setConfig(config) {
+    if (!config || !config.mode || !config.status) throw new Error('security-tile: mode and status are required');
+    this._sec = config;
+    super.setConfig({ ...config, entity: config.mode, name: 'Night', icon: 'mdi:weather-night', hint: 'Hold to arm', color: SEC_COL.Night });
+  }
+
+  connectedCallback() {
+    super.connectedCallback();
+    clearInterval(this._tickT);
+    this._tickT = setInterval(() => {
+      if (this._hass && secState(this._hass, this._sec).urgent) this._status();
+    }, 1000);
+  }
+
+  disconnectedCallback() {
+    super.disconnectedCallback();
+    clearInterval(this._tickT);
+  }
+
+  _view() {
+    const st = secState(this._hass, this._sec);
+    if (st.status === 'Warning') return { st, name: `${st.trigger} opened`, text: `Full alarm in ${mmss((st.warnEnd || Date.now()) - Date.now())} s · tap to disarm`, icon: 'mdi:alert-circle-outline', color: SEC_COL.Warning, tap: true };
+    if (st.status === 'Alarm') return { st, name: `Alarm · ${st.trigger}`, text: `${st.shadow ? 'Siren would stop' : 'Siren stops'} in ${mmss((st.sirenEnd || Date.now()) - Date.now())} · tap to disarm`, icon: 'mdi:alarm-light-outline', color: SEC_COL.Alarm, tap: true };
+    if (st.mode === 'Away') return { st, name: 'Away', text: `Armed since ${sinceText(st.modeSince)} · hold to disarm`, icon: 'mdi:shield-lock-outline', color: SEC_COL.Away };
+    if (st.mode === 'Night') return { st, name: 'Night', text: `Armed since ${sinceText(st.modeSince)} · hold to disarm`, icon: 'mdi:weather-night', color: SEC_COL.Night };
+    return { st, name: 'Night', text: 'Hold to arm', icon: 'mdi:weather-night', color: SEC_COL.Night };
+  }
+
+  _status() {
+    if (!this._built || this._timer || this._busy) return;
+    const v = this._view();
+    this._icon = v.icon;
+    this._haIcon.setAttribute('icon', v.icon);
+    this._card.style.setProperty('--hb-base', v.color);
+    const armed = v.st.armed || v.st.urgent;
+    this._card.style.borderColor = armed ? `color-mix(in srgb, ${v.color} 55%, transparent)` : '';
+    this._card.style.background = v.st.status === 'Warning' ? '#241f15' : v.st.status === 'Alarm' ? '#2a1514' : '';
+    const nm = this.shadowRoot.querySelector('.nm');
+    if (nm) nm.textContent = v.name;
+    this._card.setAttribute('aria-label', `${v.name}: ${v.text}`);
+    this._st.textContent = this._msg ? this._msg.text : v.text;
+    this._card.classList.toggle('done', !!this._msg && this._msg.cls === 'done');
+    this._card.classList.toggle('err', !!this._msg && this._msg.cls === 'err');
+  }
+
+  _start() {
+    // In a warning or alarm one tap is enough.
+    if (this._hass && secState(this._hass, this._sec).urgent) {
+      if (!this._busy) this._run();
+      return;
+    }
+    super._start();
+  }
+
+  async _run() {
+    const c = this._sec;
+    const st = secState(this._hass, c);
+    const who = userName(this._hass);
+    const where = c.where || 'the Home view';
+    this._busy = true;
+    this._st.textContent = '…';
+    let error = null;
+    let done = 'Done';
+    try {
+      if (st.urgent) {
+        await secCall(this._hass, c.disarm_script, { reason: `Disarm tapped on ${where} (${who}).` });
+        done = 'Disarmed';
+      } else if (st.armed) {
+        await secCall(this._hass, c.disarm_script, { reason: `Held Disarm on ${where} (${who}).` });
+        done = st.mode === 'Night' ? 'Night ended' : 'Disarmed';
+      } else {
+        await secCall(this._hass, c.arm_script, { mode: 'Night', reason: `Held on ${where} (${who}).` });
+        done = 'Night armed';
+      }
+    } catch (err) {
+      error = err;
+    }
+    this._busy = false;
+    window.dispatchEvent(new CustomEvent('haptic', { detail: error ? 'failure' : 'success' }));
+    this._card.classList.add('pop');
+    setTimeout(() => this._card.classList.remove('pop'), 180);
+    this._drain(300);
+    if (error) this._flash(`Didn't work: ${error.message || error}`, 'err', 10000);
+    else this._flash(`${done} just now`, 'done', 4000);
+  }
+}
+
+/* ---------- badge ---------- */
+
+class SecurityBadge extends HTMLElement {
+  constructor() {
+    super();
+    this.connectedWhileHidden = true;
+  }
+
+  setConfig(config) {
+    if (!config || !config.mode || !config.status) throw new Error('security-badge: mode and status are required');
+    this._config = config;
+    this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    this._render();
+  }
+
+  connectedCallback() {
+    clearInterval(this._t);
+    this._t = setInterval(() => this._hass && secState(this._hass, this._config).urgent && this._render(), 1000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._t);
+  }
+
+  _render() {
+    if (!this._config || !this._hass) return;
+    const st = secState(this._hass, this._config);
+    if (!this._badge) {
+      const root = this.attachShadow({ mode: 'open' });
+      this._badge = document.createElement('ha-badge');
+      this._badge.type = 'button';
+      this._icon = document.createElement('ha-icon');
+      this._icon.slot = 'icon';
+      this._text = document.createElement('span');
+      this._badge.append(this._icon, this._text);
+      this._badge.addEventListener('click', () => navigate(this._config.path || '/home-dashboard/security'));
+      root.append(this._badge);
+    }
+    const label = st.status === 'Warning' ? `Warning ${mmss((st.warnEnd || Date.now()) - Date.now())} s` : st.status === 'Alarm' ? 'Alarm' : st.mode;
+    const icon = st.status === 'Warning' ? 'mdi:alert-circle' : st.status === 'Alarm' ? 'mdi:alarm-light' : st.mode === 'Night' ? 'mdi:weather-night' : st.mode === 'Away' ? 'mdi:shield-lock' : 'mdi:shield-check-outline';
+    this._badge.style.setProperty('--badge-color', secColor(st));
+    this._badge.classList.toggle('active', st.armed || st.urgent);
+    this._badge.label = 'Security';
+    this._icon.icon = icon;
+    this._text.textContent = label;
+    const hide = !!this._config.hide_disarmed && !st.armed && !st.urgent;
+    if (this.hidden !== hide) {
+      this.hidden = hide;
+      this.dispatchEvent(new Event('badge-visibility-changed'));
+    }
+  }
+}
+
+if (!customElements.get('security-card')) customElements.define('security-card', SecurityCard);
+if (!customElements.get('security-tile')) customElements.define('security-tile', SecurityTile);
+if (!customElements.get('security-badge')) customElements.define('security-badge', SecurityBadge);
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === 'security-card')) {
+  window.customCards.push(
+    { type: 'security-card', name: 'Security', description: 'Security tab: status, arming checklist, doors and windows, log and settings.' },
+    { type: 'security-tile', name: 'Security tile', description: 'Hold to arm Night or disarm; one tap stops a warning or alarm.' }
+  );
+}
+window.customBadges = window.customBadges || [];
+if (!window.customBadges.some((b) => b.type === 'security-badge')) {
+  window.customBadges.push({ type: 'security-badge', name: 'Security', description: 'Security state, coloured; opens the Security tab.' });
 }
 
 if (!customElements.get('heating-history-dialog')) customElements.define('heating-history-dialog', HeatingHistoryDialog);
