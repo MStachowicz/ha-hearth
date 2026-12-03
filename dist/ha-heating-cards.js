@@ -3611,26 +3611,30 @@ class HoldButtonCard extends HTMLElement {
     this._st.textContent = 'Keep holding…';
     this._fill.style.transition = 'none';
     window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
-    // Drawn frame by frame (not a CSS transition) so the fill always shows while held.
+    // The fill is drawn frame by frame (not a CSS transition); a plain timer decides
+    // when the hold is complete.
     const t0 = performance.now();
     const step = (now) => {
       if (!this._timer) return;
-      const p = Math.min(1, (now - t0) / ms);
-      this._fill.style.transform = `scaleX(${p})`;
-      if (p >= 1) {
-        this._timer = null;
-        this._card.classList.remove('holding');
-        this._run();
-        return;
-      }
+      this._fill.style.transform = `scaleX(${Math.min(1, (now - t0) / ms)})`;
       this._timer.raf = requestAnimationFrame(step);
     };
-    this._timer = { raf: requestAnimationFrame(step) };
+    this._timer = {
+      raf: requestAnimationFrame(step),
+      to: setTimeout(() => {
+        cancelAnimationFrame(this._timer.raf);
+        this._timer = null;
+        this._card.classList.remove('holding');
+        this._fill.style.transform = 'scaleX(1)';
+        this._run();
+      }, ms),
+    };
   }
 
   _cancel(silent) {
     if (!this._timer) return;
     cancelAnimationFrame(this._timer.raf);
+    clearTimeout(this._timer.to);
     this._timer = null;
     this._card.classList.remove('holding');
     this._fill.style.transition = 'transform .15s ease-out';
