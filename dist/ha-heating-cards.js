@@ -18,7 +18,7 @@
  *   room's temperature, humidity and heating, like Tado's.
  *
  *   The thermostat and hot water cards also take `compact: true`: a small tile
- *   (mini dial with âˆ’ / + caps, or Boost) for an overview such as a home page.
+ *   (mini dial with − / + caps, or Boost) for an overview such as a home page.
  *
  * Plain JavaScript, no build step.
  */
@@ -45,7 +45,7 @@ const esc = (s) =>
   String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const deg = (t) => {
   const r = Math.round(t * 2) / 2;
-  return Number.isInteger(r) ? `${r}Â°` : `${r.toFixed(1)}Â°`;
+  return Number.isInteger(r) ? `${r}°` : `${r.toFixed(1)}°`;
 };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
@@ -187,7 +187,7 @@ function stripHtml(days, overrideEnd, link, temps, mode, pausedFrom) {
   }
   return `
     <div class="strip ${link ? 'link' : ''}" ${link ? 'role="button" tabindex="0"' : ''}>
-      <div class="strip-head"><span class="muted">Today${mode ? ` Â· <span class="mtag" style="color:${modeColor(mode)}">${esc(mode)} schedule</span>` : ''}</span>${link ? `<span class="go">${mode ? 'Edit' : 'Schedule'}${icon('chev')}</span>` : ''}</div>
+      <div class="strip-head"><span class="muted">Today${mode ? ` · <span class="mtag" style="color:${modeColor(mode)}">${esc(mode)} schedule</span>` : ''}</span>${link ? `<span class="go">${mode ? 'Edit' : 'Schedule'}${icon('chev')}</span>` : ''}</div>
       ${temps ? `<div class="lbls">${labels}</div>` : ''}
       <div class="bar2">${segs}${ov}<div class="nowm" style="left:${pc(nowM)}%"></div></div>
       <div class="ticks"><span style="left:0">00</span><span style="left:25%">06</span><span style="left:50%">12</span><span style="left:75%">18</span><span style="left:100%">24</span></div>
@@ -578,13 +578,13 @@ class HeatingThermostatCard extends HTMLElement {
       }
       const btns = until
         ? `<div class="ovr-btns">
-             <button class="ob" data-act="minus30">âˆ’30 min</button>
+             <button class="ob" data-act="minus30">−30 min</button>
              <button class="ob" data-act="plus30">+30 min</button>
              ${until}
            </div>
            <div class="ovr-btns"><button class="ob main" data-act="end">Back to schedule</button></div>`
         : `<div class="ovr-btns">
-             <button class="ob" data-act="minus30">âˆ’30 min</button>
+             <button class="ob" data-act="minus30">−30 min</button>
              <button class="ob" data-act="plus30">+30 min</button>
              <button class="ob main" data-act="end">Back to schedule</button>
            </div>`;
@@ -600,7 +600,7 @@ class HeatingThermostatCard extends HTMLElement {
     }
 
     if (win.opening) {
-      const cd = win.pauseAt === null ? '' : ` Â· heating pauses in <b class="cd">${mss(win.pauseAt - Date.now())}</b>`;
+      const cd = win.pauseAt === null ? '' : ` · heating pauses in <b class="cd">${mss(win.pauseAt - Date.now())}</b>`;
       const line = `<div class="status"><span class="air">${esc(openNames(win.open))} open</span>${cd}</div>`;
       lower = ovr ? line + lower : line;
     } else if (win.paused) {
@@ -611,7 +611,7 @@ class HeatingThermostatCard extends HTMLElement {
             ? `the ${esc(lcFirst(win.open[0].name))} is closed`
             : 'the window is closed';
       const pills = win.list
-        .map((w) => `<span class="wpill ${w.open ? 'open' : ''}">${icon(w.open ? 'window' : 'windowShut')}${esc(w.name)}${w.open ? ' Â· open' : ''}</span>`)
+        .map((w) => `<span class="wpill ${w.open ? 'open' : ''}">${icon(w.open ? 'window' : 'windowShut')}${esc(w.name)}${w.open ? ' · open' : ''}</span>`)
         .join('');
       const t = Number(a.temperature);
       const box = `
@@ -643,14 +643,14 @@ class HeatingThermostatCard extends HTMLElement {
             <div class="val"></div>
             ${sub}
             ${(() => {
-              const inner = `${Number.isFinite(cur) ? `<span>${icon('therm')}${cur.toFixed(1)} Â°C</span>` : ''}
+              const inner = `${Number.isFinite(cur) ? `<span>${icon('therm')}${cur.toFixed(1)} °C</span>` : ''}
                 ${Number.isFinite(hum) ? `<span class="hum">${icon('drop')}${Math.round(hum)}%</span>` : ''}`;
               return graphSources(this._cfg)
                 ? `<button class="meta graph" aria-label="Temperature and heating history">${inner}</button>`
                 : `<div class="meta">${inner}</div>`;
             })()}
           </div>
-          <button class="pm minus" aria-label="Cooler">âˆ’</button>
+          <button class="pm minus" aria-label="Cooler">−</button>
           <button class="pm plus" aria-label="Warmer">+</button>
         </div>
         ${lower}
@@ -664,7 +664,7 @@ class HeatingThermostatCard extends HTMLElement {
     return stripHtml(this._days, overrideEnd, this._cfg.schedule_path, true, modeOf(this._hass, this._cfg), pausedFrom);
   }
 
-  /* compact tile: a small dial whose ring ends are the âˆ’ / + buttons */
+  /* compact tile: a small dial whose ring ends are the − / + buttons */
   _title() {
     const s = this._stateObj();
     return this._cfg.name || ((s && s.attributes.friendly_name) || this._cfg.entity).replace(/ Thermostat$/, '');
@@ -710,7 +710,7 @@ class HeatingThermostatCard extends HTMLElement {
           <path class="mtrack" d="${miniArc(A0, A0 + SWEEP)}"/>
           <path class="mfill" d=""/>
           <circle class="mdot" r="3" cx="0" cy="0"/>
-          <text class="mcur" x="${MINI.cx}" y="${MINI.cy - 1}">${Number.isFinite(cur) ? `${cur.toFixed(1)}Â°` : 'â€“'}</text>
+          <text class="mcur" x="${MINI.cx}" y="${MINI.cy - 1}">${Number.isFinite(cur) ? `${cur.toFixed(1)}°` : '–'}</text>
           <text class="mtgt" x="${MINI.cx}" y="${MINI.cy + 12}"></text>
           ${capG('minus', false, A0)}${capG('plus', true, A0 + SWEEP)}
         </svg>
@@ -736,7 +736,7 @@ class HeatingThermostatCard extends HTMLElement {
     card.classList.remove('off', 'ovr', 'heating', 'idle', 'paused');
     card.classList.add(st);
     card.classList.toggle('override', ovr && st !== 'paused');
-    // Index 1 (the lowest temperature) leaves only the âˆ’ cap coloured, the
+    // Index 1 (the lowest temperature) leaves only the − cap coloured, the
     // highest fills the + cap; in between, the fill runs from cap edge to cap edge.
     let end = null;
     if (idx === g.n - 1) end = A0 + SWEEP;
@@ -862,7 +862,7 @@ class HeatingThermostatCard extends HTMLElement {
       const t = this._temp(idx);
       const whole = Math.trunc(t);
       const dec = Math.round((t - whole) * 10);
-      val.innerHTML = `<span class="big">${whole}</span><span class="dec">.${dec}Â°</span>`;
+      val.innerHTML = `<span class="big">${whole}</span><span class="dec">.${dec}°</span>`;
     }
     val.classList.toggle('dim', paused);
     lbl.classList.toggle('amber', ovr && !paused);
@@ -1125,7 +1125,7 @@ const THERMO_CSS = `
 
 /* ---------- compact tile (thermostat and hot water, `compact: true`) ---------- */
 
-// A small 270Â° ring in a 100 x 84 box. Its two ends carry round âˆ’ / + caps; the
+// A small 270° ring in a 100 x 84 box. Its two ends carry round − / + caps; the
 // fill runs between the caps' edges, so the last step up or down fills a cap.
 const MINI = { cx: 50, cy: 44, r: 34, cap: 10 };
 const MINI_CAPA = (2 * Math.asin(MINI.cap / (2 * MINI.r)) * 180) / Math.PI;
@@ -1469,7 +1469,7 @@ class HeatingHistoryDialog extends HTMLElement {
         </div>
         <div class="read"></div>
         <div class="wx"></div>
-        <div class="plot"><div class="msg muted">Loadingâ€¦</div></div>
+        <div class="plot"><div class="msg muted">Loading…</div></div>
         <div class="legend">
           <span><i class="lt"></i>Temperature</span>
           ${src.humidity ? '<span><i class="lh"></i>Humidity</span>' : ''}
@@ -1550,7 +1550,7 @@ class HeatingHistoryDialog extends HTMLElement {
     const plot = r.querySelector('.plot');
     const data = this._data;
     if (!data) {
-      plot.innerHTML = `<div class="msg muted">${this._err ? `Couldn't load the history: ${esc(this._err)}` : 'Loadingâ€¦'}</div>`;
+      plot.innerHTML = `<div class="msg muted">${this._err ? `Couldn't load the history: ${esc(this._err)}` : 'Loading…'}</div>`;
       r.querySelector('.wx').innerHTML = '';
       r.querySelector('.read').innerHTML = '&nbsp;';
       return;
@@ -1652,9 +1652,9 @@ class HeatingHistoryDialog extends HTMLElement {
         <line class="grid" x1="0" x2="${W}" y1="${G_BOT}" y2="${G_BOT}"/>
         ${yH ? `<path class="hline" d="${line(data.hum, yH)}"/>` : ''}
         <path class="tline" d="${line(data.temp, yT)}"/>
-        ${lbl(G_TOP - 9, 'tl', `${ts.hi}Â°`)}
+        ${lbl(G_TOP - 9, 'tl', `${ts.hi}°`)}
         ${hs ? lbl(G_TOP + 19, 'hl', `${hs.hi}%`) : ''}
-        ${lbl(G_BOT - 9, 'tl', `${ts.lo}Â°`)}
+        ${lbl(G_BOT - 9, 'tl', `${ts.lo}°`)}
         ${hs ? lbl(G_BOT + 19, 'hl', `${hs.lo}%`) : ''}
         ${ticks.map((k) => `<text class="tick" x="${k.x.toFixed(1)}" y="${H - 8}">${clock(k.dt)}</text>`).join('')}
         <g class="cursor" style="display:none">
@@ -1671,7 +1671,7 @@ class HeatingHistoryDialog extends HTMLElement {
         const ic = c && wxIcon(c, k.dt);
         if (!ic && !Number.isFinite(tv)) return '';
         return `<div class="wxi" style="left:${k.x.toFixed(1)}px">${ic ? `<ha-icon icon="${ic}"></ha-icon>` : ''}${
-          Number.isFinite(tv) ? `<span>${Math.round(tv)}Â°</span>` : ''
+          Number.isFinite(tv) ? `<span>${Math.round(tv)}°</span>` : ''
         }</div>`;
       })
       .join('');
@@ -1759,8 +1759,8 @@ class HeatingHistoryDialog extends HTMLElement {
       const openMs = (data.open || []).reduce((s, [a, b]) => s + (b - a), 0);
       if (openMs >= 60000) parts.push(`<span class="rw">${icon('window')}Window open <b>${durText(openMs)}</b></span>`);
       if (vals.length) {
-        parts.push(`<span>Low <b>${Math.min(...vals).toFixed(1)}Â°</b></span>`);
-        parts.push(`<span>High <b>${Math.max(...vals).toFixed(1)}Â°</b></span>`);
+        parts.push(`<span>Low <b>${Math.min(...vals).toFixed(1)}°</b></span>`);
+        parts.push(`<span>High <b>${Math.max(...vals).toFixed(1)}°</b></span>`);
       }
       r.innerHTML = parts.join('') || '&nbsp;';
       return;
@@ -1777,7 +1777,7 @@ class HeatingHistoryDialog extends HTMLElement {
         : '<span>Not heating</span>';
     }
     r.innerHTML = `<span><b>${clock(new Date(t))}</b></span>
-      ${tv !== null ? `<span>${icon('therm')}<b>${tv.toFixed(1)}Â°</b></span>` : ''}
+      ${tv !== null ? `<span>${icon('therm')}<b>${tv.toFixed(1)}°</b></span>` : ''}
       ${hv !== null ? `<span class="rhum">${icon('drop')}<b>${Math.round(hv)}%</b></span>` : ''}
       ${heat}
       ${(data.open || []).some(([a, b]) => a <= t && t < b) ? `<span class="rw">${icon('window')}Window open</span>` : ''}`;
@@ -1996,7 +1996,7 @@ class HeatingScheduleCard extends HTMLElement {
 
   _groupLabel() {
     if (this._mode === 'all') return 'Every day';
-    if (this._mode === 'week') return this._sel === 'wd' ? 'Mon â€“ Fri' : this._sel === 'sat' ? 'Saturday' : 'Sunday';
+    if (this._mode === 'week') return this._sel === 'wd' ? 'Mon – Fri' : this._sel === 'sat' ? 'Saturday' : 'Sunday';
     return LONG[this._sel];
   }
 
@@ -2030,7 +2030,7 @@ class HeatingScheduleCard extends HTMLElement {
         const bl = copyBlocks(this._days[src]);
         for (let i = 0; i < 5; i++) this._days[i] = copyBlocks(bl);
         this._dirty = true;
-        this._note = `Mon â€“ Fri now use the ${LONG[src]} times. Press Save to keep this.`;
+        this._note = `Mon – Fri now use the ${LONG[src]} times. Press Save to keep this.`;
       }
       this._sel = today < 5 ? 'wd' : today === 5 ? 'sat' : 'sun';
     } else {
@@ -2046,7 +2046,7 @@ class HeatingScheduleCard extends HTMLElement {
     if (!this._item) {
       this.shadowRoot.innerHTML = `<style>${BASE_CSS}${SCHED_CSS}</style>
         <ha-card><div class="top"><div class="title">${title}</div></div>
-        <div class="muted">${esc(this._err || 'Loadingâ€¦')}</div></ha-card>`;
+        <div class="muted">${esc(this._err || 'Loading…')}</div></ha-card>`;
       return;
     }
     const segs = MODES.map(
@@ -2055,7 +2055,7 @@ class HeatingScheduleCard extends HTMLElement {
     let chips = '';
     if (this._mode === 'week') {
       chips = [
-        ['wd', 'Mon â€“ Fri'],
+        ['wd', 'Mon – Fri'],
         ['sat', 'Sat'],
         ['sun', 'Sun'],
       ]
@@ -2081,7 +2081,7 @@ class HeatingScheduleCard extends HTMLElement {
       const inUse = this._tab === cur;
       modeHtml = `
         <div class="mtabs">${tabs}</div>
-        <div class="mbanner" style="--mc:${modeColor(this._tab)}">Editing the <b>${this._tab} schedule</b> Â· ${
+        <div class="mbanner" style="--mc:${modeColor(this._tab)}">Editing the <b>${this._tab} schedule</b> · ${
           inUse ? 'in use now' : `used when the heating is set to ${this._tab}`
         }</div>`;
     }
@@ -2089,7 +2089,7 @@ class HeatingScheduleCard extends HTMLElement {
       <ha-card>
         <div class="top">
           <div class="title">${title}</div>
-          <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'Savingâ€¦' : 'Save'}</button>
+          <button class="save" ${this._dirty ? '' : 'disabled'}>${this._saving ? 'Saving…' : 'Save'}</button>
         </div>
         ${modeHtml}
         <div class="segs">${segs}</div>
@@ -2101,7 +2101,7 @@ class HeatingScheduleCard extends HTMLElement {
           <div class="tl"></div>
         </div>
         <button class="add">${icon('plus')}${this._cfg.on_off ? 'Add period' : 'Add heating period'}</button>
-        <div class="hint">Drag the white handles to change times (15-minute steps) Â· tap a period to ${this._cfg.on_off ? 'delete it' : 'set its temperature'}</div>
+        <div class="hint">Drag the white handles to change times (15-minute steps) · tap a period to ${this._cfg.on_off ? 'delete it' : 'set its temperature'}</div>
         ${this._dirty ? `<div class="dirty"><span>Unsaved changes</span><button class="undo">Undo</button><button class="save2">Save</button></div>` : ''}
         <dialog class="sheet"></dialog>
       </ha-card>`;
@@ -2200,7 +2200,7 @@ class HeatingScheduleCard extends HTMLElement {
       el.style.top = `${pc(b.s)}%`;
       el.style.height = `${pc(b.e - b.s)}%`;
       el.classList.toggle('compact', ((b.e - b.s) / 1440) * H < 24);
-      el.querySelector('.bt').textContent = `${hhmm(b.s)} â€“ ${hhmm(b.e)}`;
+      el.querySelector('.bt').textContent = `${hhmm(b.s)} – ${hhmm(b.e)}`;
     });
     tl.querySelectorAll('.hdl').forEach((el) => {
       el.style.top = `${pc(this._bPos(this._bd[Number(el.dataset.j)], blocks))}%`;
@@ -2293,10 +2293,10 @@ class HeatingScheduleCard extends HTMLElement {
     const paint = () => {
       dlg.innerHTML = `
         <div class="grab"></div>
-        <div class="sh-head"><h2>${hhmm(b.s)} â€“ ${hhmm(b.e)}</h2><span class="muted">${esc(this._groupLabel())}</span></div>
+        <div class="sh-head"><h2>${hhmm(b.s)} – ${hhmm(b.e)}</h2><span class="muted">${esc(this._groupLabel())}</span></div>
         ${this._cfg.on_off ? '' : `<div class="tbox">
-          <button class="tb" data-d="-0.5" aria-label="Half a degree cooler" ${b.t <= T_MIN ? 'disabled' : ''}>âˆ’</button>
-          <div class="tv"><span class="muted">Temperature</span><span class="tnum">${b.t.toFixed(1)}Â°</span></div>
+          <button class="tb" data-d="-0.5" aria-label="Half a degree cooler" ${b.t <= T_MIN ? 'disabled' : ''}>−</button>
+          <div class="tv"><span class="muted">Temperature</span><span class="tnum">${b.t.toFixed(1)}°</span></div>
           <button class="tb" data-d="0.5" aria-label="Half a degree warmer" ${b.t >= T_MAX ? 'disabled' : ''}>+</button>
         </div>`}
         <div class="muted sh-note">To change the times, drag the white handles on the timeline.</div>
@@ -2603,7 +2603,7 @@ class HeatingHotWaterCard extends HTMLElement {
           <div class="bar"><div style="width:${clamp((rem / this._overrideDurMs()) * 100, 0, 100).toFixed(1)}%"></div></div>
           <div class="ovr-txt">At ${clock(fin)} the hot water returns to its ${esc(schedWord(modeOf(this._hass, this._cfg)).replace('On schedule', 'schedule'))}${back}.</div>
           <div class="ovr-btns">
-            <button class="ob" data-act="minus30">âˆ’30 min</button>
+            <button class="ob" data-act="minus30">−30 min</button>
             <button class="ob" data-act="plus30">+30 min</button>
             <button class="ob main" data-act="end">Back to schedule</button>
           </div>
@@ -2643,9 +2643,9 @@ class HeatingHotWaterCard extends HTMLElement {
       btn = schedOn ? 'Turn on' : 'Turn off';
     } else {
       const nx = sn && sn.next ? when(sn.next.at, now) : null;
-      if (offline) stat = `Unknown Â· ${esc(this._cfg.offline_label || 'Offline')}`;
+      if (offline) stat = `Unknown · ${esc(this._cfg.offline_label || 'Offline')}`;
       else if (on) stat = nx && schedOn ? `On until ${nx}` : 'On';
-      else stat = nx && !schedOn ? `Off Â· on at ${nx}` : 'Off';
+      else stat = nx && !schedOn ? `Off · on at ${nx}` : 'Off';
       btn = schedOn ? `Turn off ${this._durText()}` : `Boost ${this._durText()}`;
     }
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${MINI_CSS}</style>
@@ -2731,7 +2731,7 @@ const HW_CSS = `
  * and the outside temperature beside it.
  * ==================================================================== */
 
-// Cold blue (15 Â°C and below), cool teal (18), warm amber (20-21), hot orange (24+).
+// Cold blue (15 °C and below), cool teal (18), warm amber (20-21), hot orange (24+).
 const HUE_STOPS = [[15, 215], [18, 182], [20, 50], [21.5, 36], [24, 16]];
 function tempHue(t) {
   if (t <= HUE_STOPS[0][0]) return HUE_STOPS[0][1];
@@ -2825,7 +2825,7 @@ class HeatingHouseCard extends HTMLElement {
     const w = c.weather && this._hass.states[c.weather];
     const cond = w ? w.state : null;
     const wx = WX[WX_OF[cond] || 'cloud'];
-    const fmt = (t) => (Number.isFinite(t) ? `${t.toFixed(1)}Â°` : 'â€“');
+    const fmt = (t) => (Number.isFinite(t) ? `${t.toFixed(1)}°` : '–');
 
     const floorSvg = (f, i, y) => {
       if (!f) return `<rect x="68" y="${y}" width="174" height="52" rx="6" class="room empty"/>`;
@@ -2864,7 +2864,7 @@ class HeatingHouseCard extends HTMLElement {
           <path d="M87 110v18M78 119h18" class="winbar"/>
           <g transform="translate(332 62)" class="wx">${wx}</g>
           <text x="332" y="128" class="otemp" style="fill:${outCol}">${fmt(out)}</text>
-          <text x="332" y="148" class="olbl">Outside${cond && WX_TEXT[cond] ? ` Â· ${WX_TEXT[cond]}` : ''}</text>
+          <text x="332" y="148" class="olbl">Outside${cond && WX_TEXT[cond] ? ` · ${WX_TEXT[cond]}` : ''}</text>
         </svg>
       </ha-card>`;
   }
@@ -3074,7 +3074,7 @@ class HeatingModeCard extends HTMLElement {
     const d = this._draft;
     const at = d && d.date && d.time ? new Date(`${d.date}T${d.time}`) : null;
     if (!at || isNaN(at)) {
-      this._err = 'Pick the date and time youâ€™ll be back.';
+      this._err = 'Pick the date and time you’ll be back.';
       return this._render();
     }
     if (at <= new Date()) {
