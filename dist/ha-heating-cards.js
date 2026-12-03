@@ -4144,9 +4144,9 @@ class SecurityCard extends HTMLElement {
     const start = new Date(Date.now() - (c.log_days || 3) * 864e5);
     try {
       const r = await this._hass.callWS({ type: 'logbook/get_events', start_time: start.toISOString(), end_time: new Date().toISOString(), entity_ids: [c.mode] });
-      this._log = (r || []).filter((e) => e.message && !('state' in e)).map((e) => ({ when: e.when * 1000, text: e.message })).sort((a, b) => b.when - a.when);
+      this._logRows = (r || []).filter((e) => e.message && !('state' in e)).map((e) => ({ when: e.when * 1000, text: e.message })).sort((a, b) => b.when - a.when);
     } catch (e) {
-      this._log = [];
+      this._logRows = [];
     }
     this._render(true);
   }
@@ -4449,7 +4449,7 @@ class SecurityCard extends HTMLElement {
 
   _log() {
     const f = this._filter;
-    const all = (this._log || []).map((e) => {
+    const all = (this._logRows || []).map((e) => {
       const [kind, color] = this._logKind(e.text);
       const i = e.text.indexOf(': ');
       return { ...e, kind, color, title: i > 0 ? e.text.slice(0, i) : e.text, reason: i > 0 ? e.text.slice(i + 2) : '' };
@@ -4462,7 +4462,7 @@ class SecurityCard extends HTMLElement {
       .map(([k, l]) => `<button class="fc ${f === k ? 'on' : ''}" data-act="filter" data-f="${k}">${l}</button>`).join('');
     const rows = list.slice(0, this._logN).map((e) => `<div class="le"><div class="lt"><span class="nm">${clock(new Date(e.when))}</span><span class="sub">${dayOf(e.when)}</span></div>
       <span class="dot" style="background:${e.color}"></span><div class="grow"><span class="nm b">${esc(e.title)}</span>${e.reason ? `<span class="sub">${esc(e.reason)}</span>` : ''}</div></div>`).join('');
-    const empty = this._log ? '<div class="sub" style="padding:8px 0">Nothing yet. Arming, disarming and anything that happens while armed will show here, with why.</div>' : '<div class="sub">Loading…</div>';
+    const empty = this._logRows ? '<div class="sub" style="padding:8px 0">Nothing yet. Arming, disarming and anything that happens while armed will show here, with why.</div>' : '<div class="sub">Loading…</div>';
     return `<ha-card><h2>Log</h2><div class="fl">${chips}</div><div style="display:flex;flex-direction:column">${rows || empty}</div>
       ${list.length > this._logN ? '<button class="more" data-act="more">Show more</button>' : ''}</ha-card>`;
   }
