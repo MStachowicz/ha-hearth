@@ -24,7 +24,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.10.2';
+const HC_VERSION = '0.11.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3513,14 +3513,45 @@ function agoText(d, now = new Date()) {
   return `${d.getDate()} ${MONTH[d.getMonth()]}`;
 }
 
+// Cubic Bézier easing, the same as CSS cubic-bezier(x1, y1, x2, y2).
+function cubicBezier(x1, y1, x2, y2) {
+  const cx = 3 * x1, bx = 3 * (x2 - x1) - cx, ax = 1 - cx - bx;
+  const cy = 3 * y1, by = 3 * (y2 - y1) - cy, ay = 1 - cy - by;
+  const sx = (t) => ((ax * t + bx) * t + cx) * t;
+  const sy = (t) => ((ay * t + by) * t + cy) * t;
+  return (x) => {
+    if (x <= 0) return 0;
+    if (x >= 1) return 1;
+    let lo = 0;
+    let hi = 1;
+    let t = x;
+    for (let i = 0; i < 32; i++) {
+      t = (lo + hi) / 2;
+      if (sx(t) < x) lo = t;
+      else hi = t;
+    }
+    return sy(t);
+  };
+}
+
+// The house style for hold buttons (Michal, 2026-12-03): a ring drawn round the
+// icon, on a strongly smoothed curve (ease-in-out at 200%), held for 1.5 s.
+const HOLD_DEFAULTS = { hold: 1.5, fill: 'ring', curve: [0.97, 0, 0.03, 1], effect: 1 };
+const HOLD_CURVES = { linear: [0, 0, 1, 1], smooth: [0.65, 0, 0.35, 1], 'quick-start': [0.22, 0.8, 0.36, 1], 'build-up': [0.55, 0, 0.9, 0.45] };
+const HOLD_DRAIN = cubicBezier(0.2, 0.7, 0.3, 1);
+const RING_C = 2 * Math.PI * 20; // the ring's circumference (r = 20 in a 44 box)
+
 class HoldButtonCard extends HTMLElement {
   static getStubConfig() {
-    return { entity: '', name: '', hold: 1 };
+    return { entity: '', name: '' };
   }
 
   setConfig(config) {
     if (!config || !config.entity) throw new Error('Set "entity" (a button, script, scene or lock)');
-    this._cfg = { hold: 1, verb: 'pressed', hint: 'Hold to press', done: 'Done', color: 'amber', ...config };
+    this._cfg = { ...HOLD_DEFAULTS, verb: 'pressed', hint: 'Hold to press', done: 'Done', color: 'amber', ...config };
+    const cv = this._cfg.curve;
+    const pts = Array.isArray(cv) && cv.length === 4 ? cv.map(Number) : HOLD_CURVES[cv] || HOLD_DEFAULTS.curve;
+    this._ease = cubicBezier(...pts);
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._built = false;
     if (this._hass) this._build();
@@ -3548,6 +3579,7 @@ class HoldButtonCard extends HTMLElement {
   disconnectedCallback() {
     this._cancel(true);
     clearTimeout(this._msgT);
+    cancelAnimationFrame(this._drainRaf);
   }
 
   _build() {
@@ -3555,17 +3587,28 @@ class HoldButtonCard extends HTMLElement {
     const c = this._cfg;
     const st = this._hass.states[c.entity];
     const name = c.name || (st && st.attributes.friendly_name) || c.entity;
+    this._icon = c.icon || (st && st.attributes.icon) || 'mdi:gesture-tap-hold';
+    const ring = c.fill !== 'sweep';
+    const fx = Math.max(0.25, Number(c.effect) || 1);
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${HOLD_CSS}</style>
-      <ha-card tabindex="0" role="button" aria-label="${esc(`${name}: ${c.hint}`)}" style="--hb-base:${cssColor(c.color)}">
-        <span class="fill"></span>
-        <span class="ic"><ha-icon icon="${esc(c.icon || (st && st.attributes.icon) || 'mdi:gesture-tap-hold')}"></ha-icon></span>
+      <ha-card class="${ring ? 'ringstyle' : 'sweepstyle'}" tabindex="0" role="button" aria-label="${esc(`${name}: ${c.hint}`)}"
+        style="--hb-base:${cssColor(c.color)};--hb-fx:${fx}">
+        ${ring ? '' : '<span class="fill"></span>'}
+        <span class="ic">
+          ${ring ? `<span class="rfill"></span><svg class="ring" viewBox="0 0 44 44" aria-hidden="true"><circle cx="22" cy="22" r="20" stroke-dasharray="${RING_C.toFixed(2)}" stroke-dashoffset="${RING_C.toFixed(2)}"/></svg>` : ''}
+          <ha-icon icon="${esc(this._icon)}"></ha-icon>
+        </span>
         <span class="tx"><span class="nm">${esc(name)}</span><span class="st"></span></span>
       </ha-card>`;
     this._built = true;
     const card = this.shadowRoot.querySelector('ha-card');
     this._card = card;
     this._fill = card.querySelector('.fill');
+    this._rfill = card.querySelector('.rfill');
+    this._circle = card.querySelector('.ring circle');
+    this._haIcon = card.querySelector('ha-icon');
     this._st = card.querySelector('.st');
+    this._p = 0;
     // iOS treats a finger held still as the start of a scroll or a long press and
     // cancels the pointer, so the tile takes the touch itself (touch-action: none
     // and preventDefault on touchstart). A finger that moves more than 12 px stops it.
@@ -3601,22 +3644,54 @@ class HoldButtonCard extends HTMLElement {
     this._status();
   }
 
+  // Progress 0..1 (already eased). Ring: the ring draws over the first 85%, then the
+  // icon's circle fills solid. Sweep: the tile fills from the left.
+  _draw(p) {
+    this._p = p;
+    if (this._fill) {
+      this._fill.style.transform = `scaleX(${p})`;
+      return;
+    }
+    this._circle.setAttribute('stroke-dashoffset', (RING_C * (1 - Math.min(1, p / 0.85))).toFixed(2));
+    this._circle.style.opacity = p > 0.001 ? '1' : '0';
+    const f = Math.max(0, (p - 0.85) / 0.15);
+    this._rfill.style.transform = `scale(${f})`;
+    this._card.classList.toggle('full', f > 0.6);
+  }
+
+  // Back to empty, smoothly (letting go early, or after the result has been shown).
+  _drain(ms = 260, then) {
+    cancelAnimationFrame(this._drainRaf);
+    const from = this._p;
+    const t0 = performance.now();
+    const step = (now) => {
+      const x = Math.min(1, (now - t0) / ms);
+      this._draw(from * (1 - HOLD_DRAIN(x)));
+      if (x < 1) this._drainRaf = requestAnimationFrame(step);
+      else if (then) then();
+    };
+    this._drainRaf = requestAnimationFrame(step);
+  }
+
   _start() {
     if (this._timer || this._busy) return;
+    cancelAnimationFrame(this._drainRaf);
     clearTimeout(this._msgT);
     this._msg = null;
     this._card.classList.remove('done', 'err');
-    const ms = Math.max(300, Number(this._cfg.hold) * 1000 || 1000);
+    this._haIcon.setAttribute('icon', this._icon);
+    const ms = Math.max(300, Number(this._cfg.hold) * 1000 || 1500);
     this._card.classList.add('holding');
     this._st.textContent = 'Keep holding…';
-    this._fill.style.transition = 'none';
     window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
-    // The fill is drawn frame by frame (not a CSS transition); a plain timer decides
-    // when the hold is complete.
+    // Drawn frame by frame on the easing curve; a plain timer decides when the hold
+    // is complete. A hold that starts while it's still draining carries on from there.
     const t0 = performance.now();
+    const from = this._p;
     const step = (now) => {
       if (!this._timer) return;
-      this._fill.style.transform = `scaleX(${Math.min(1, (now - t0) / ms)})`;
+      const x = Math.min(1, (now - t0) / ms);
+      this._draw(Math.max(from * (1 - x), this._ease(x)));
       this._timer.raf = requestAnimationFrame(step);
     };
     this._timer = {
@@ -3625,7 +3700,7 @@ class HoldButtonCard extends HTMLElement {
         cancelAnimationFrame(this._timer.raf);
         this._timer = null;
         this._card.classList.remove('holding');
-        this._fill.style.transform = 'scaleX(1)';
+        this._draw(1);
         this._run();
       }, ms),
     };
@@ -3637,8 +3712,7 @@ class HoldButtonCard extends HTMLElement {
     clearTimeout(this._timer.to);
     this._timer = null;
     this._card.classList.remove('holding');
-    this._fill.style.transition = 'transform .15s ease-out';
-    this._fill.style.transform = 'scaleX(0)';
+    this._drain();
     if (!silent) this._flash(this._cfg.hint, null, 2000);
     else this._status();
   }
@@ -3648,8 +3722,6 @@ class HoldButtonCard extends HTMLElement {
     const [domain] = c.entity.split('.');
     const [d, s] = (c.action || `${domain}.${HOLD_SERVICE[domain] || 'turn_on'}`).split('.');
     this._busy = true;
-    this._fill.style.transition = 'none';
-    this._fill.style.transform = 'scaleX(0)';
     this._st.textContent = '…';
     let error = null;
     try {
@@ -3659,18 +3731,30 @@ class HoldButtonCard extends HTMLElement {
     }
     this._busy = false;
     window.dispatchEvent(new CustomEvent('haptic', { detail: error ? 'failure' : 'success' }));
-    if (error) this._flash(`Didn't work: ${error.message || error}`, 'err', 10000);
-    else this._flash(`${c.done} just now`, 'done', 6000);
+    // A small pop as it turns green (or red).
+    this._card.classList.add('pop');
+    setTimeout(() => this._card.classList.remove('pop'), 180);
+    if (error) {
+      this._drain(300);
+      this._flash(`Didn't work: ${error.message || error}`, 'err', 10000);
+    } else {
+      this._haIcon.setAttribute('icon', 'mdi:check');
+      this._flash(`${c.done} just now`, 'done', 6000, () => {
+        this._haIcon.setAttribute('icon', this._icon);
+        this._drain(300);
+      });
+    }
   }
 
   // A message for a few seconds, then back to the usual status line.
-  _flash(text, cls, ms) {
+  _flash(text, cls, ms, then) {
     clearTimeout(this._msgT);
     this._msg = { text, cls };
     this._status();
     this._msgT = setTimeout(() => {
       this._msg = null;
       this._status();
+      if (then) then();
     }, ms);
   }
 
@@ -3728,15 +3812,22 @@ const HOLD_CSS = `
     height: 100%; min-height: 56px; box-sizing: border-box; padding: 0 10px; flex-direction: row; align-items: center; gap: 10px;
     position: relative; overflow: hidden; cursor: pointer; outline: none; --hb: var(--hb-base);
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; -webkit-tap-highlight-color: transparent;
+    transition: transform .18s ease-out, border-color .2s;
   }
+  ha-card.pop { transform: scale(calc(1 + 0.04 * var(--hb-fx, 1))); }
   ha-card.holding { border-color: var(--hb); }
   ha-card.holding .st { color: var(--hb); font-weight: 500; }
   ha-card:focus-visible { box-shadow: 0 0 0 2px var(--hb); }
   ha-card.done { --hb: var(--success-color, #43a047); border-color: color-mix(in srgb, var(--hb) 70%, transparent); }
   ha-card.err { --hb: var(--error-color, #db4437); border-color: color-mix(in srgb, var(--hb) 70%, transparent); }
-  .fill { position: absolute; inset: 0; background: color-mix(in srgb, var(--hb) 40%, transparent); transform: scaleX(0); transform-origin: left; pointer-events: none; }
+  .fill { position: absolute; inset: 0; background: color-mix(in srgb, var(--hb) min(calc(40% * var(--hb-fx, 1)), 100%), transparent); transform: scaleX(0); transform-origin: left; pointer-events: none; }
   .ic { width: 36px; height: 36px; border-radius: 50%; flex: none; display: grid; place-items: center; position: relative;
         background: color-mix(in srgb, var(--hb) 20%, transparent); color: var(--hb); --mdc-icon-size: 20px; }
+  .ic ha-icon { position: relative; z-index: 1; transition: color .1s; }
+  .rfill { position: absolute; inset: 0; border-radius: 50%; background: var(--hb); transform: scale(0); pointer-events: none; }
+  .ring { position: absolute; inset: -4px; width: 44px; height: 44px; transform: rotate(-90deg); overflow: visible; pointer-events: none; }
+  .ring circle { fill: none; stroke: var(--hb); stroke-width: calc(3px * var(--hb-fx, 1)); stroke-linecap: round; opacity: 0; }
+  ha-card.full .ic ha-icon { color: var(--hc-on-heat, #1c1d20); }
   .tx { min-width: 0; display: flex; flex-direction: column; position: relative; }
   .nm { font-size: 14px; font-weight: 500; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .st { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
