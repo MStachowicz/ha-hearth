@@ -11,6 +11,7 @@
  *                                   Turn off for a while, and the same countdown.
  *   custom:heating-mode-card        Home / Away / Holiday, with a return time for Holiday.
  *   custom:attention-badge          A badge for repairs or devices waiting to be added.
+ *   custom:openings-badge           A badge for open windows (or doors), listing them when tapped.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
@@ -23,7 +24,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.8.0';
+const HC_VERSION = '0.9.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -280,6 +281,10 @@ const ICON = {
   chart: '<path d="M3 3v18h18"/><path d="M7 15l4-4 3 3 5-6"/>',
   window: '<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M12 3v18"/><path d="M12 5l6.5 2.5v9L12 19"/>',
   windowShut: '<rect x="3" y="3" width="18" height="18" rx="1.5"/><path d="M12 3v18M3 12h18"/>',
+  door: '<path d="M4 21h16"/><path d="M6 21V3h9v18"/><path d="M15 4l4 1.5V21"/><circle cx="12.5" cy="12" r=".6" fill="currentColor"/>',
+  doorShut: '<path d="M4 21h16"/><path d="M6 21V3h12v18"/><circle cx="15" cy="12" r=".6" fill="currentColor"/>',
+  check: '<circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/>',
+  pause: '<path d="M9 5v14M15 5v14"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
   home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/><path d="M10 20v-6h4v6"/>',
   away: '<path d="M13 4H6v16h7"/><path d="M16 8l4 4-4 4M20 12H10"/>',
@@ -3266,6 +3271,225 @@ if (!window.customBadges.some((b) => b.type === 'attention-badge')) {
     type: 'attention-badge',
     name: 'Attention',
     description: 'Shows Home Assistant repairs (e.g. restart needed) or devices waiting to be added; hidden when there are none.',
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Openings badge: open windows (or doors), with a list of them        */
+/* ------------------------------------------------------------------ */
+
+// items: [{entity, name, room, label?, thermostat?, delay?, heating_name?}]
+// `label` is what the badge says when only that one is open (default "Room name").
+// `thermostat` (with `delay`, minutes) adds "Heating paused" / "pauses in m:ss" to
+// that room in the list, for a thermostat that pauses while a window is open.
+const OPEN_KINDS = { window: { icon: 'mdi:window-open-variant', svg: 'window', shut: 'windowShut' }, door: { icon: 'mdi:door-open', svg: 'door', shut: 'doorShut' } };
+const cssColor = (c) => (!c ? 'var(--primary-color)' : c.startsWith('#') || c.startsWith('var(') ? c : `var(--${c}-color)`);
+
+function openingItems(hass, cfg) {
+  return (cfg.items || []).map((it) => {
+    const st = hass.states[it.entity];
+    const name = it.name || String((st && st.attributes.friendly_name) || it.entity).replace(/ Contact Sensor.*$/, '');
+    return {
+      ...it,
+      name,
+      label: it.label || (it.room ? `${it.room} ${lcFirst(name)}` : name),
+      open: !!st && st.state === 'on',
+      since: st ? new Date(st.last_changed).getTime() : null,
+    };
+  });
+}
+
+class OpeningsBadge extends HTMLElement {
+  constructor() {
+    super();
+    this.connectedWhileHidden = true;
+  }
+
+  setConfig(config) {
+    if (!config || !Array.isArray(config.items) || !config.items.length) throw new Error('openings-badge: items is required');
+    if (!this._config) this.hidden = true;
+    this._config = config;
+    this._render();
+  }
+
+  set hass(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    if (this._dlg) this._dlg.update(hass);
+    if (old && !this._config.items.some((i) => old.states[i.entity] !== hass.states[i.entity])) return;
+    this._render();
+  }
+
+  _render() {
+    if (!this._config || !this._hass) return;
+    const kind = OPEN_KINDS[this._config.kind] || OPEN_KINDS.window;
+    const open = openingItems(this._hass, this._config).filter((i) => i.open);
+    if (!this._badge) {
+      const root = this.attachShadow({ mode: 'open' });
+      this._badge = document.createElement('ha-badge');
+      this._badge.type = 'button';
+      this._badge.classList.add('active');
+      this._icon = document.createElement('ha-icon');
+      this._icon.slot = 'icon';
+      this._text = document.createElement('span');
+      this._badge.append(this._icon, this._text);
+      this._badge.addEventListener('click', () => this._openList());
+      root.append(this._badge);
+    }
+    this._badge.style.setProperty('--badge-color', cssColor(this._config.color));
+    this._badge.label = this._config.name || 'Open';
+    this._icon.icon = this._config.icon || kind.icon;
+    this._text.textContent = open.length === 1 ? open[0].label : `${open.length} open`;
+    const hide = open.length === 0;
+    if (this.hidden !== hide) {
+      this.hidden = hide;
+      this.dispatchEvent(new Event('badge-visibility-changed'));
+    }
+  }
+
+  _openList() {
+    if (this._dlg) return;
+    const d = document.createElement('openings-dialog');
+    this._dlg = d;
+    d.addEventListener('closed', () => (this._dlg = null));
+    d.show(this._hass, this._config);
+  }
+
+  static getStubConfig() {
+    return { name: 'Windows', kind: 'window', color: '#5bbcf0', items: [] };
+  }
+}
+
+class OpeningsDialog extends HTMLElement {
+  show(hass, cfg) {
+    this._hass = hass;
+    this._cfg = cfg;
+    const plural = (cfg.name || 'Windows').toLowerCase();
+    this._words = [plural.replace(/s$/, ''), plural];
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}${OPEN_CSS}</style>
+      <div class="scrim"></div>
+      <div class="sheet" role="dialog" aria-modal="true" style="--oc:${cssColor(cfg.color)}">
+        <div class="top"><div class="ttl"></div><button class="x" aria-label="Close">${icon('close')}</button></div>
+        <div class="body"></div>
+      </div>`;
+    const r = this.shadowRoot;
+    r.querySelector('.scrim').addEventListener('click', () => this.close());
+    r.querySelector('.x').addEventListener('click', () => this.close());
+    this._onKey = (e) => e.key === 'Escape' && this.close();
+    document.addEventListener('keydown', this._onKey);
+    document.body.appendChild(this);
+    this._tick = setInterval(() => this._render(), 1000);
+    this._render();
+    r.querySelector('.x').focus();
+  }
+
+  update(hass) {
+    this._hass = hass;
+  }
+
+  close() {
+    clearInterval(this._tick);
+    document.removeEventListener('keydown', this._onKey);
+    this.remove();
+    this.dispatchEvent(new Event('closed'));
+  }
+
+  _render() {
+    const r = this.shadowRoot;
+    const hass = this._hass;
+    const kind = OPEN_KINDS[this._cfg.kind] || OPEN_KINDS.window;
+    const items = openingItems(hass, this._cfg);
+    const open = items.filter((i) => i.open);
+    const shut = items.filter((i) => !i.open);
+    const now = Date.now();
+    const [one, many] = this._words;
+    r.querySelector('.ttl').textContent = open.length ? `${open.length} ${open.length === 1 ? one : many} open` : `${this._cfg.name || 'Windows'}`;
+    r.querySelector('[role=dialog]').setAttribute('aria-label', r.querySelector('.ttl').textContent);
+
+    // Heating note per thermostat: paused, or counting down to the pause from the
+    // first of its windows to open (across every list item that names it).
+    const heatNote = (therm, delay, heatName) => {
+      const s = therm && hass.states[therm];
+      if (!s || s.state !== 'heat') return '';
+      const a = s.attributes;
+      const label = heatName ? `${heatName} heating` : 'Heating';
+      if (a.window_open === true || a.heating_blocked_by === 'window')
+        return `<span class="heat paused">${icon('pause')}${esc(label)} paused</span>`;
+      const opened = open.filter((i) => i.thermostat === therm).map((i) => i.since);
+      if (!opened.length) return '';
+      const at = Math.min(...opened) + (Number(delay) || 0) * 60000;
+      return `<span class="heat soon">${icon('pause')}${esc(label)} pauses in ${mss(at - now)}</span>`;
+    };
+
+    let body = '';
+    if (!open.length) body = `<div class="allshut">${icon('check')}<span>Everything is shut</span></div>`;
+    else {
+      const rooms = [...new Set(open.map((i) => i.room || ''))];
+      body = rooms
+        .map((room) => {
+          const inRoom = open.filter((i) => (i.room || '') === room);
+          const t = inRoom.find((i) => i.thermostat);
+          const note = t ? heatNote(t.thermostat, t.delay, t.heating_name) : '';
+          const rows = inRoom
+            .map((i) => {
+              const ms = i.since === null ? 0 : now - i.since;
+              return `<div class="orow ${ms >= 3600000 ? 'old' : ''}"><span class="ri">${icon(kind.svg)}</span>
+                <span class="rn"><b>${esc(i.name)}</b><span>Open</span></span><span class="since">${minsText(ms)}</span></div>`;
+            })
+            .join('');
+          return `<div class="room">${room || note ? `<div class="room-h"><span>${esc(room)}</span>${note}</div>` : ''}${rows}</div>`;
+        })
+        .join('');
+    }
+    // Keep the "closed" section open/closed across the once-a-second redraw.
+    const was = r.querySelector('details.closed');
+    const openState = was ? was.open : !open.length;
+    const closed = shut.length
+      ? `<details class="closed"${openState ? ' open' : ''}><summary>${icon('chev')}${shut.length} closed</summary>
+          <div class="clist">${shut.map((i) => `<span class="cpill">${icon(kind.shut)}${esc(i.label)}</span>`).join('')}</div></details>`
+      : '';
+    r.querySelector('.body').innerHTML = body + closed;
+  }
+}
+
+const OPEN_CSS = `
+  .sheet { gap: 14px; }
+  .body { display: flex; flex-direction: column; gap: 14px; }
+  .room { display: flex; flex-direction: column; gap: 6px; }
+  .room-h { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12px; color: var(--secondary-text-color); letter-spacing: .03em; text-transform: uppercase; padding: 0 2px; min-height: 18px; }
+  .heat { text-transform: none; letter-spacing: 0; font-size: 11px; font-weight: 500; padding: 1px 8px; border-radius: 8px; display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+  .heat svg { width: 12px; height: 12px; }
+  .heat.paused { background: var(--hc-air); color: var(--hc-on-air); }
+  .heat.soon { color: var(--hc-air); background: color-mix(in srgb, var(--hc-air) 14%, transparent); }
+  .orow { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--hc-panel); }
+  .ri { width: 34px; height: 34px; border-radius: 50%; display: grid; place-items: center; flex: none; background: color-mix(in srgb, var(--oc) 18%, transparent); color: var(--oc); }
+  .ri svg { width: 18px; height: 18px; }
+  .rn { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .rn b { font-weight: 500; }
+  .rn span { font-size: 12px; color: var(--secondary-text-color); }
+  .since { font-variant-numeric: tabular-nums; color: var(--oc); font-weight: 500; font-size: 13px; white-space: nowrap; }
+  .orow.old .since { color: var(--warning-color, #ff9800); }
+  .closed summary { cursor: pointer; color: var(--secondary-text-color); font-size: 13px; padding: 6px 2px; list-style: none; display: flex; align-items: center; gap: 6px; }
+  .closed summary::-webkit-details-marker { display: none; }
+  .closed summary svg { width: 16px; height: 16px; transition: transform .2s; }
+  .closed[open] summary svg { transform: rotate(90deg); }
+  .clist { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 4px; }
+  .cpill { font-size: 12px; padding: 4px 10px; border-radius: 10px; background: var(--hc-panel); color: var(--secondary-text-color); display: inline-flex; gap: 5px; align-items: center; }
+  .cpill svg { width: 13px; height: 13px; }
+  .allshut { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 16px 0 4px; color: var(--secondary-text-color); }
+  .allshut svg { width: 36px; height: 36px; color: var(--success-color, #43a047); }
+  @media (prefers-reduced-motion: reduce) { .closed summary svg { transition: none; } }
+`;
+
+if (!customElements.get('openings-badge')) customElements.define('openings-badge', OpeningsBadge);
+if (!customElements.get('openings-dialog')) customElements.define('openings-dialog', OpeningsDialog);
+window.customBadges = window.customBadges || [];
+if (!window.customBadges.some((b) => b.type === 'openings-badge')) {
+  window.customBadges.push({
+    type: 'openings-badge',
+    name: 'Open windows or doors',
+    description: 'Shows which windows (or doors) are open, hidden when none are; tapping lists them by room.',
   });
 }
 
