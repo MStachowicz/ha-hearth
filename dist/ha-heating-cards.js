@@ -3419,6 +3419,7 @@ class OpeningsDialog extends HTMLElement {
       const opened = open.filter((i) => i.thermostat === therm).map((i) => i.since);
       if (!opened.length) return '';
       const at = Math.min(...opened) + (Number(delay) || 0) * 60000;
+      if (at <= now) return ''; // past the delay but not paused: nothing useful to say
       return `<span class="heat soon">${icon('pause')}${esc(label)} pauses in ${mss(at - now)}</span>`;
     };
 

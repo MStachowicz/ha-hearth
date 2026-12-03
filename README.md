@@ -178,6 +178,25 @@ color: amber         # optional: a theme colour name, a var(...) or #hex
 
 Tapping opens that page. The badge hides itself when the count is 0. Neither count is an entity, so the badge reads them over the websocket, which needs an administrator account; other users never see it.
 
+## Openings badge
+
+A badge for open windows, or doors, that hides itself when none are open. With one open it shows that one's name; with more, how many. Tapping it opens a list grouped by room, with how long each has been open (in the warning colour after an hour) and the rest folded under "N closed".
+
+```yaml
+type: custom:openings-badge
+name: Windows                 # also used for the list's title: "1 window open", "2 windows open"
+kind: window                  # or: door (icons)
+color: '#5bbcf0'              # optional: a theme colour name, a var(...) or #hex
+items:
+  - entity: binary_sensor.bedroom_window_left
+    room: Bedroom
+    name: Left window
+    label: Bedroom left window    # optional: the badge text when only this one is open (default "room name")
+    thermostat: climate.bedroom   # optional: adds "Heating paused" / "Heating pauses in m:ss" to its room
+    delay: 2                      # optional: minutes the thermostat waits before pausing
+    heating_name: Downstairs      # optional: "Downstairs heating paused" when the thermostat isn't the room's own
+```
+
 ## Licence
 
 MIT
