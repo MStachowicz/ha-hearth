@@ -3551,7 +3551,7 @@ class HoldButtonCard extends HTMLElement {
     const st = this._hass.states[c.entity];
     const name = c.name || (st && st.attributes.friendly_name) || c.entity;
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${HOLD_CSS}</style>
-      <ha-card tabindex="0" role="button" aria-label="${esc(`${name}: ${c.hint}`)}" style="--hb:${cssColor(c.color)}">
+      <ha-card tabindex="0" role="button" aria-label="${esc(`${name}: ${c.hint}`)}" style="--hb-base:${cssColor(c.color)}">
         <span class="fill"></span>
         <span class="ic"><ha-icon icon="${esc(c.icon || (st && st.attributes.icon) || 'mdi:gesture-tap-hold')}"></ha-icon></span>
         <span class="tx"><span class="nm">${esc(name)}</span><span class="st"></span></span>
@@ -3691,7 +3691,7 @@ const HOLD_CSS = `
   :host { display: block; height: 100%; }
   ha-card {
     height: 100%; min-height: 56px; box-sizing: border-box; padding: 0 10px; flex-direction: row; align-items: center; gap: 10px;
-    position: relative; overflow: hidden; cursor: pointer; outline: none;
+    position: relative; overflow: hidden; cursor: pointer; outline: none; --hb: var(--hb-base);
     user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; -webkit-tap-highlight-color: transparent;
   }
   ha-card:focus-visible { box-shadow: 0 0 0 2px var(--hb); }
