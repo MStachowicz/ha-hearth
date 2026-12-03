@@ -199,7 +199,7 @@ items:
 
 ## Hold button
 
-A tile you press and hold to run something you don't want to happen by accident, such as unlocking a door. While you hold it, the border and "Keep holding…" turn the tile's colour and the tile fills up. When it's full the action runs, and the tile turns green for a few seconds (or red, with the reason, if it failed). Letting go early only shows the hint, and moving your finger more than a little stops it.
+A tile you press and hold to run something you don't want to happen by accident, such as unlocking a door. While you hold it, the border and "Keep holding…" turn the tile's colour and a ring draws itself round the icon; at the end the icon's circle fills solid. When it's full the action runs, the tile gives a small pop, and it turns green with a tick for a few seconds (or red, with the reason, if it failed), then empties again. Letting go early drains it back and shows the hint, and moving your finger more than a little stops it. In the Home Assistant app the phone gives a light tap when the hold starts and a success (or failure) buzz at the end.
 
 The tile keeps the touch to itself (otherwise iOS cancels a finger held still), so a swipe that starts on it doesn't scroll the page.
 
@@ -208,7 +208,11 @@ type: custom:hold-button-card
 entity: button.front_door_unlock      # a button, script, scene or lock
 name: Front door
 icon: mdi:door
-hold: 1                               # optional: seconds to hold (default 1)
+hold: 1.5                             # optional: seconds to hold (default 1.5)
+fill: ring                            # optional: ring (round the icon, default) or sweep (the tile fills from the left)
+curve: [0.97, 0, 0.03, 1]             # optional: the fill's easing, as cubic-bezier control points, or
+                                      #   linear, smooth, quick-start or build-up (default: smooth, twice as strong)
+effect: 1                             # optional: scales the ring thickness, fill colour and pop (1 = normal)
 color: amber                          # optional: a theme colour name, a var(...) or #hex
 hint: Hold to unlock                  # optional: shown after a tap that was too short
 done: Unlocked                        # optional: "Unlocked just now" after it ran
