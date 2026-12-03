@@ -197,6 +197,27 @@ items:
     heating_name: Downstairs      # optional: "Downstairs heating paused" when the thermostat isn't the room's own
 ```
 
+## Hold button
+
+A tile you press and hold to run something you don't want to happen by accident, such as unlocking a door. The tile fills up while you hold it. When it's full the action runs, and the tile turns green for a few seconds (or red, with the reason, if it failed). Letting go early only shows the hint; scrolling past it does nothing.
+
+```yaml
+type: custom:hold-button-card
+entity: button.front_door_unlock      # a button, script, scene or lock
+name: Front door
+icon: mdi:door
+hold: 1                               # optional: seconds to hold (default 1)
+color: amber                          # optional: a theme colour name, a var(...) or #hex
+hint: Hold to unlock                  # optional: shown after a tap that was too short
+done: Unlocked                        # optional: "Unlocked just now" after it ran
+verb: unlocked                        # optional: for the status line, "Michal unlocked 08:41"
+last: event.front_door_access         # optional: an event entity with an `actor` attribute (e.g. UniFi Access)
+action: lock.unlock                   # optional: the default is button.press, script.turn_on, scene.turn_on or lock.unlock
+data: {}                              # optional: extra data for the action
+```
+
+The status line shows the most recent of the `last` event (who opened it, from the door system) and the entity's own last press (with the person who pressed it in Home Assistant).
+
 ## Licence
 
 MIT
