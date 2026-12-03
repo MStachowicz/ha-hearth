@@ -31,6 +31,26 @@ room: bedroom                                        # optional, default: taken 
 
 During an override the card also shows **Until hh:mm** (with "tomorrow" or the day when it isn't today). It restarts the override timer so the override lasts until the schedule's next change, for example to the end of the current period. Once the override already reaches that time, the button turns amber and does nothing.
 
+### Open windows
+
+If the thermostat pauses while a window is open (for example Better Thermostat with a window sensor), list the windows so the card can say which one:
+
+```yaml
+windows:                                   # contact sensors: entity ids, or {entity, name}
+  - entity: binary_sensor.bedroom_window_left
+    name: Left window
+  - entity: binary_sensor.bedroom_window_right
+    name: Right window
+window_delay: 2                            # optional: minutes the thermostat waits before pausing
+```
+
+- **Window just opened** (the thermostat is heating, a window is open, and the pause hasn't started yet): a blue *Window* chip, and a line saying which window is open and, with `window_delay`, a countdown to the pause.
+- **Paused** (the thermostat reports `window_open` or `heating_blocked_by: window`): a blue border, a pale blue ring with "Paused" over the dimmed target, a blue *Window* pill, and a blue box with how long it's been paused, each window (the open ones lit), and the temperature it goes back to once they're closed. The Today bar shows the pause as blue stripes. During an override the card stays blue, with the *Manual* chip and the amber override box still shown.
+- The compact tile gets the blue border and ring and a *Window* pill, or "Pauses in m:ss" while the countdown runs.
+- The day graph shades the times any of the windows was open, and the summary adds "Window open".
+
+A window open while the thermostat is off changes nothing on the card.
+
 ### Day graph
 
 Tapping the temperature and humidity in the dial (shown in a light pill) opens a graph of the room's day, in the style of Tado's:
