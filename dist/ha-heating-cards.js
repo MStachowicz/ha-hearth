@@ -1,4 +1,4 @@
-﻿/*
+/*
  * Heating Cards for Home Assistant
  *
  *   custom:heating-thermostat-card  A schedule-first thermostat dial. Dragging the
