@@ -24,7 +24,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.10.1';
+const HC_VERSION = '0.10.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3566,19 +3566,28 @@ class HoldButtonCard extends HTMLElement {
     this._card = card;
     this._fill = card.querySelector('.fill');
     this._st = card.querySelector('.st');
+    // iOS treats a finger held still as the start of a scroll or a long press and
+    // cancels the pointer, so the tile takes the touch itself (touch-action: none
+    // and preventDefault on touchstart). A finger that moves more than 12 px stops it.
+    card.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false });
     card.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       this._x = e.clientX;
       this._y = e.clientY;
+      try {
+        card.setPointerCapture(e.pointerId);
+      } catch (err) {
+        /* not supported */
+      }
       this._start();
     });
     card.addEventListener('pointermove', (e) => {
       if (this._timer && Math.hypot(e.clientX - this._x, e.clientY - this._y) > 12) this._cancel(true);
     });
-    // Only letting go early shows the hint; moving off the tile or scrolling just stops.
+    // Only letting go early shows the hint; moving away or a cancel just stops.
     card.addEventListener('pointerup', () => this._cancel());
-    card.addEventListener('pointerleave', () => this._cancel(true));
     card.addEventListener('pointercancel', () => this._cancel(true));
+    card.addEventListener('lostpointercapture', () => this._cancel(true));
     card.addEventListener('contextmenu', (e) => e.preventDefault());
     card.addEventListener('keydown', (e) => {
       if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
@@ -3598,22 +3607,32 @@ class HoldButtonCard extends HTMLElement {
     this._msg = null;
     this._card.classList.remove('done', 'err');
     const ms = Math.max(300, Number(this._cfg.hold) * 1000 || 1000);
+    this._card.classList.add('holding');
     this._st.textContent = 'Keep holding…';
     this._fill.style.transition = 'none';
-    this._fill.style.transform = 'scaleX(0)';
-    void this._fill.offsetWidth;
-    this._fill.style.transition = `transform ${ms}ms linear`;
-    this._fill.style.transform = 'scaleX(1)';
-    this._timer = setTimeout(() => {
-      this._timer = null;
-      this._run();
-    }, ms);
+    window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
+    // Drawn frame by frame (not a CSS transition) so the fill always shows while held.
+    const t0 = performance.now();
+    const step = (now) => {
+      if (!this._timer) return;
+      const p = Math.min(1, (now - t0) / ms);
+      this._fill.style.transform = `scaleX(${p})`;
+      if (p >= 1) {
+        this._timer = null;
+        this._card.classList.remove('holding');
+        this._run();
+        return;
+      }
+      this._timer.raf = requestAnimationFrame(step);
+    };
+    this._timer = { raf: requestAnimationFrame(step) };
   }
 
   _cancel(silent) {
     if (!this._timer) return;
-    clearTimeout(this._timer);
+    cancelAnimationFrame(this._timer.raf);
     this._timer = null;
+    this._card.classList.remove('holding');
     this._fill.style.transition = 'transform .15s ease-out';
     this._fill.style.transform = 'scaleX(0)';
     if (!silent) this._flash(this._cfg.hint, null, 2000);
@@ -3684,7 +3703,8 @@ class HoldButtonCard extends HTMLElement {
     if (this._msg) text = this._msg.text;
     else {
       const st = this._hass.states[c.entity];
-      const last = this._last();
+      // Who unlocked it last is opt-in: at rest the tile says what to do.
+      const last = c.show_last ? this._last() : null;
       if (!st || st.state === 'unavailable') text = 'Unavailable';
       else if (last) {
         const t = agoText(last.at);
@@ -3703,12 +3723,14 @@ const HOLD_CSS = `
   ha-card {
     height: 100%; min-height: 56px; box-sizing: border-box; padding: 0 10px; flex-direction: row; align-items: center; gap: 10px;
     position: relative; overflow: hidden; cursor: pointer; outline: none; --hb: var(--hb-base);
-    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; -webkit-tap-highlight-color: transparent;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: none; -webkit-tap-highlight-color: transparent;
   }
+  ha-card.holding { border-color: var(--hb); }
+  ha-card.holding .st { color: var(--hb); font-weight: 500; }
   ha-card:focus-visible { box-shadow: 0 0 0 2px var(--hb); }
   ha-card.done { --hb: var(--success-color, #43a047); border-color: color-mix(in srgb, var(--hb) 70%, transparent); }
   ha-card.err { --hb: var(--error-color, #db4437); border-color: color-mix(in srgb, var(--hb) 70%, transparent); }
-  .fill { position: absolute; inset: 0; background: color-mix(in srgb, var(--hb) 24%, transparent); transform: scaleX(0); transform-origin: left; pointer-events: none; }
+  .fill { position: absolute; inset: 0; background: color-mix(in srgb, var(--hb) 40%, transparent); transform: scaleX(0); transform-origin: left; pointer-events: none; }
   .ic { width: 36px; height: 36px; border-radius: 50%; flex: none; display: grid; place-items: center; position: relative;
         background: color-mix(in srgb, var(--hb) 20%, transparent); color: var(--hb); --mdc-icon-size: 20px; }
   .tx { min-width: 0; display: flex; flex-direction: column; position: relative; }
