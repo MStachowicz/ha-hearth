@@ -3935,6 +3935,11 @@ function secCall(hass, script, data) {
   return hass.callService(d, s, data);
 }
 
+const secs = (ms) => {
+  const t = mmss(ms);
+  return t.includes(':') ? t : `${t} s`;
+};
+
 const userName = (hass) => (hass.user && hass.user.name) || 'someone';
 
 // Press-and-hold on any element with a ring circle inside: the house style (ring on
@@ -4264,9 +4269,9 @@ class SecurityCard extends HTMLElement {
         <span class="chip warn">Warning · ${esc(st.mode)}</span>
         <div class="count"><svg viewBox="0 0 168 168" aria-hidden="true"><circle cx="84" cy="84" r="74" fill="none" stroke="rgba(245,176,65,0.18)" stroke-width="10"/>
           <circle cx="84" cy="84" r="74" fill="none" stroke="${col}" stroke-width="10" stroke-linecap="round" stroke-dasharray="${C.toFixed(1)}" stroke-dashoffset="${off.toFixed(1)}"/></svg>
-          <div><span class="big">${mmss(left)}</span><span class="sub">seconds</span></div></div>
+          <div><span class="big">${mmss(left)}</span><span class="sub">${left >= 60000 ? 'minutes' : 'seconds'}</span></div></div>
         <div><div class="title" style="font-size:22px">${esc(st.trigger)} opened</div>
-          <div class="sub" style="font-size:13px">${st.statusSince ? clock(new Date(st.statusSince)) : ""} · full alarm in ${mmss(left)} s unless disarmed</div></div>
+          <div class="sub" style="font-size:13px">${st.statusSince ? clock(new Date(st.statusSince)) : ""} · full alarm in ${secs(left)} unless disarmed</div></div>
         <button class="act" data-act="stop" style="align-self:stretch;background:${col};color:${SEC_ON.Warning}">Disarm</button>
         <div class="sub">One tap during a warning or alarm.</div>${shadow}${err}</ha-card>`;
     }
@@ -4531,7 +4536,7 @@ class SecurityTile extends HoldButtonCard {
 
   _view() {
     const st = secState(this._hass, this._sec);
-    if (st.status === 'Warning') return { st, name: `${st.trigger} opened`, text: `Full alarm in ${mmss((st.warnEnd || Date.now()) - Date.now())} s · tap to disarm`, icon: 'mdi:alert-circle-outline', color: SEC_COL.Warning, tap: true };
+    if (st.status === 'Warning') return { st, name: `${st.trigger} opened`, text: `Full alarm in ${secs((st.warnEnd || Date.now()) - Date.now())} · tap to disarm`, icon: 'mdi:alert-circle-outline', color: SEC_COL.Warning, tap: true };
     if (st.status === 'Alarm') return { st, name: `Alarm · ${st.trigger}`, text: `${st.shadow ? 'Siren would stop' : 'Siren stops'} in ${mmss((st.sirenEnd || Date.now()) - Date.now())} · tap to disarm`, icon: 'mdi:alarm-light-outline', color: SEC_COL.Alarm, tap: true };
     if (st.mode === 'Away') return { st, name: 'Away', text: `Armed since ${sinceText(st.modeSince)} · hold to disarm`, icon: 'mdi:shield-lock-outline', color: SEC_COL.Away };
     if (st.mode === 'Night') return { st, name: 'Night', text: `Armed since ${sinceText(st.modeSince)} · hold to disarm`, icon: 'mdi:weather-night', color: SEC_COL.Night };
@@ -4639,7 +4644,7 @@ class SecurityBadge extends HTMLElement {
       this._badge.addEventListener('click', () => navigate(this._config.path || '/home-dashboard/security'));
       root.append(this._badge);
     }
-    const label = st.status === 'Warning' ? `Warning ${mmss((st.warnEnd || Date.now()) - Date.now())} s` : st.status === 'Alarm' ? 'Alarm' : st.mode;
+    const label = st.status === 'Warning' ? `Warning ${secs((st.warnEnd || Date.now()) - Date.now())}` : st.status === 'Alarm' ? 'Alarm' : st.mode;
     const icon = st.status === 'Warning' ? 'mdi:alert-circle' : st.status === 'Alarm' ? 'mdi:alarm-light' : st.mode === 'Night' ? 'mdi:weather-night' : st.mode === 'Away' ? 'mdi:shield-lock' : 'mdi:shield-check-outline';
     this._badge.style.setProperty('--badge-color', secColor(st));
     this._badge.classList.toggle('active', st.armed || st.urgent);
