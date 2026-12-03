@@ -3612,6 +3612,7 @@ class HoldButtonCard extends HTMLElement {
     this._fill.style.transition = 'transform .15s ease-out';
     this._fill.style.transform = 'scaleX(0)';
     if (!silent) this._flash(this._cfg.hint, null, 2000);
+    else this._status();
   }
 
   async _run() {
@@ -3622,16 +3623,16 @@ class HoldButtonCard extends HTMLElement {
     this._fill.style.transition = 'none';
     this._fill.style.transform = 'scaleX(0)';
     this._st.textContent = '…';
+    let error = null;
     try {
       await this._hass.callService(d, s, { ...(c.data || {}), entity_id: c.entity });
-      window.dispatchEvent(new CustomEvent('haptic', { detail: 'success' }));
-      this._flash(`${c.done} just now`, 'done', 6000);
     } catch (err) {
-      window.dispatchEvent(new CustomEvent('haptic', { detail: 'failure' }));
-      this._flash(`Didn't work: ${(err && err.message) || err}`, 'err', 10000);
-    } finally {
-      this._busy = false;
+      error = err;
     }
+    this._busy = false;
+    window.dispatchEvent(new CustomEvent('haptic', { detail: error ? 'failure' : 'success' }));
+    if (error) this._flash(`Didn't work: ${error.message || error}`, 'err', 10000);
+    else this._flash(`${c.done} just now`, 'done', 6000);
   }
 
   // A message for a few seconds, then back to the usual status line.
