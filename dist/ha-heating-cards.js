@@ -24,7 +24,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.10.0';
+const HC_VERSION = '0.10.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3540,6 +3540,11 @@ class HoldButtonCard extends HTMLElement {
     return { columns: 6, rows: 1, min_columns: 4, min_rows: 1 };
   }
 
+  connectedCallback() {
+    // The status line picks its short form by measuring, which needs the tile laid out.
+    requestAnimationFrame(() => this._status());
+  }
+
   disconnectedCallback() {
     this._cancel(true);
     clearTimeout(this._msgT);
@@ -3675,15 +3680,21 @@ class HoldButtonCard extends HTMLElement {
     this._card.classList.toggle('done', !!this._msg && this._msg.cls === 'done');
     this._card.classList.toggle('err', !!this._msg && this._msg.cls === 'err');
     let text;
+    let short = null;
     if (this._msg) text = this._msg.text;
     else {
       const st = this._hass.states[c.entity];
       const last = this._last();
       if (!st || st.state === 'unavailable') text = 'Unavailable';
-      else if (last) text = `${last.who ? `${last.who} ${c.verb}` : `${c.verb.charAt(0).toUpperCase()}${c.verb.slice(1)}`} ${agoText(last.at)}`;
-      else text = c.hint;
+      else if (last) {
+        const t = agoText(last.at);
+        text = `${last.who ? `${last.who} ${c.verb}` : `${c.verb.charAt(0).toUpperCase()}${c.verb.slice(1)}`} ${t}`;
+        // On a narrow tile: "Michal · 08:41"
+        if (last.who) short = `${last.who} · ${t}`;
+      } else text = c.hint;
     }
-    if (this._st.textContent !== text) this._st.textContent = text;
+    this._st.textContent = text;
+    if (short && this._st.scrollWidth > this._st.clientWidth) this._st.textContent = short;
   }
 }
 
