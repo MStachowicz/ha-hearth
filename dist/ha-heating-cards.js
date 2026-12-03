@@ -24,7 +24,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.9.0';
+const HC_VERSION = '0.10.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -3491,6 +3491,228 @@ if (!window.customBadges.some((b) => b.type === 'openings-badge')) {
     type: 'openings-badge',
     name: 'Open windows or doors',
     description: 'Shows which windows (or doors) are open, hidden when none are; tapping lists them by room.',
+  });
+}
+
+/* ======================================================================
+ * Hold button: a tile you press and hold to run something (e.g. unlock a door)
+ * ==================================================================== */
+
+// The tile fills up while it's held; letting go early (or scrolling) does nothing.
+// `last` (an event entity with an `actor`, e.g. UniFi Access) and the entity's own
+// last press (with the person who pressed it) give the "Michal unlocked 08:41" line.
+const HOLD_SERVICE = { button: 'press', input_button: 'press', script: 'turn_on', scene: 'turn_on', lock: 'unlock' };
+
+function agoText(d, now = new Date()) {
+  const a = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const b = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const diff = Math.round((b - a) / 86400000);
+  if (diff === 0) return clock(d);
+  if (diff === 1) return `yesterday ${clock(d)}`;
+  if (diff < 7) return `${SHORT[dayIdx(d)]} ${clock(d)}`;
+  return `${d.getDate()} ${MONTH[d.getMonth()]}`;
+}
+
+class HoldButtonCard extends HTMLElement {
+  static getStubConfig() {
+    return { entity: '', name: '', hold: 1 };
+  }
+
+  setConfig(config) {
+    if (!config || !config.entity) throw new Error('Set "entity" (a button, script, scene or lock)');
+    this._cfg = { hold: 1, verb: 'pressed', hint: 'Hold to press', done: 'Done', color: 'amber', ...config };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._built = false;
+    if (this._hass) this._build();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._built) this._build();
+    else this._status();
+  }
+
+  getCardSize() {
+    return 1;
+  }
+
+  getGridOptions() {
+    return { columns: 6, rows: 1, min_columns: 4, min_rows: 1 };
+  }
+
+  disconnectedCallback() {
+    this._cancel(true);
+    clearTimeout(this._msgT);
+  }
+
+  _build() {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const c = this._cfg;
+    const st = this._hass.states[c.entity];
+    const name = c.name || (st && st.attributes.friendly_name) || c.entity;
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${HOLD_CSS}</style>
+      <ha-card tabindex="0" role="button" aria-label="${esc(`${name}: ${c.hint}`)}" style="--hb:${cssColor(c.color)}">
+        <span class="fill"></span>
+        <span class="ic"><ha-icon icon="${esc(c.icon || (st && st.attributes.icon) || 'mdi:gesture-tap-hold')}"></ha-icon></span>
+        <span class="tx"><span class="nm">${esc(name)}</span><span class="st"></span></span>
+      </ha-card>`;
+    this._built = true;
+    const card = this.shadowRoot.querySelector('ha-card');
+    this._card = card;
+    this._fill = card.querySelector('.fill');
+    this._st = card.querySelector('.st');
+    card.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      this._x = e.clientX;
+      this._y = e.clientY;
+      this._start();
+    });
+    card.addEventListener('pointermove', (e) => {
+      if (this._timer && Math.hypot(e.clientX - this._x, e.clientY - this._y) > 12) this._cancel(true);
+    });
+    // Only letting go early shows the hint; moving off the tile or scrolling just stops.
+    card.addEventListener('pointerup', () => this._cancel());
+    card.addEventListener('pointerleave', () => this._cancel(true));
+    card.addEventListener('pointercancel', () => this._cancel(true));
+    card.addEventListener('contextmenu', (e) => e.preventDefault());
+    card.addEventListener('keydown', (e) => {
+      if ((e.key === 'Enter' || e.key === ' ') && !e.repeat) {
+        e.preventDefault();
+        this._start();
+      }
+    });
+    card.addEventListener('keyup', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') this._cancel();
+    });
+    this._status();
+  }
+
+  _start() {
+    if (this._timer || this._busy) return;
+    clearTimeout(this._msgT);
+    this._msg = null;
+    this._card.classList.remove('done', 'err');
+    const ms = Math.max(300, Number(this._cfg.hold) * 1000 || 1000);
+    this._st.textContent = 'Keep holding…';
+    this._fill.style.transition = 'none';
+    this._fill.style.transform = 'scaleX(0)';
+    void this._fill.offsetWidth;
+    this._fill.style.transition = `transform ${ms}ms linear`;
+    this._fill.style.transform = 'scaleX(1)';
+    this._timer = setTimeout(() => {
+      this._timer = null;
+      this._run();
+    }, ms);
+  }
+
+  _cancel(silent) {
+    if (!this._timer) return;
+    clearTimeout(this._timer);
+    this._timer = null;
+    this._fill.style.transition = 'transform .15s ease-out';
+    this._fill.style.transform = 'scaleX(0)';
+    if (!silent) this._flash(this._cfg.hint, null, 2000);
+  }
+
+  async _run() {
+    const c = this._cfg;
+    const [domain] = c.entity.split('.');
+    const [d, s] = (c.action || `${domain}.${HOLD_SERVICE[domain] || 'turn_on'}`).split('.');
+    this._busy = true;
+    this._fill.style.transition = 'none';
+    this._fill.style.transform = 'scaleX(0)';
+    this._st.textContent = '…';
+    try {
+      await this._hass.callService(d, s, { ...(c.data || {}), entity_id: c.entity });
+      window.dispatchEvent(new CustomEvent('haptic', { detail: 'success' }));
+      this._flash(`${c.done} just now`, 'done', 6000);
+    } catch (err) {
+      window.dispatchEvent(new CustomEvent('haptic', { detail: 'failure' }));
+      this._flash(`Didn't work: ${(err && err.message) || err}`, 'err', 10000);
+    } finally {
+      this._busy = false;
+    }
+  }
+
+  // A message for a few seconds, then back to the usual status line.
+  _flash(text, cls, ms) {
+    clearTimeout(this._msgT);
+    this._msg = { text, cls };
+    this._status();
+    this._msgT = setTimeout(() => {
+      this._msg = null;
+      this._status();
+    }, ms);
+  }
+
+  _last() {
+    const c = this._cfg;
+    const h = this._hass;
+    const found = [];
+    const ev = c.last && h.states[c.last];
+    if (ev && ev.attributes.actor && !/denied/i.test(ev.attributes.event_type || '')) {
+      const at = new Date(ev.state);
+      if (!isNaN(at)) found.push({ at, who: String(ev.attributes.actor).split(' ')[0] });
+    }
+    const st = h.states[c.entity];
+    const pressed = st && new Date(st.state);
+    if (pressed && !isNaN(pressed)) {
+      const uid = st.context && st.context.user_id;
+      const person = uid && Object.values(h.states).find((p) => p.entity_id.startsWith('person.') && p.attributes.user_id === uid);
+      const who = person ? String(person.attributes.friendly_name).split(' ')[0] : null;
+      // A press shows up in the access log a moment later, under the integration's name.
+      const echo = found[0] && Math.abs(found[0].at - pressed) < 60000;
+      if (echo) found[0] = { at: pressed, who: who || found[0].who };
+      else found.push({ at: pressed, who });
+    }
+    return found.sort((a, b) => b.at - a.at)[0] || null;
+  }
+
+  _status() {
+    if (!this._built || this._timer || this._busy) return;
+    const c = this._cfg;
+    this._card.classList.toggle('done', !!this._msg && this._msg.cls === 'done');
+    this._card.classList.toggle('err', !!this._msg && this._msg.cls === 'err');
+    let text;
+    if (this._msg) text = this._msg.text;
+    else {
+      const st = this._hass.states[c.entity];
+      const last = this._last();
+      if (!st || st.state === 'unavailable') text = 'Unavailable';
+      else if (last) text = `${last.who ? `${last.who} ${c.verb}` : `${c.verb.charAt(0).toUpperCase()}${c.verb.slice(1)}`} ${agoText(last.at)}`;
+      else text = c.hint;
+    }
+    if (this._st.textContent !== text) this._st.textContent = text;
+  }
+}
+
+const HOLD_CSS = `
+  :host { display: block; height: 100%; }
+  ha-card {
+    height: 100%; min-height: 56px; box-sizing: border-box; padding: 0 10px; flex-direction: row; align-items: center; gap: 10px;
+    position: relative; overflow: hidden; cursor: pointer; outline: none;
+    user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: pan-y; -webkit-tap-highlight-color: transparent;
+  }
+  ha-card:focus-visible { box-shadow: 0 0 0 2px var(--hb); }
+  ha-card.done { --hb: var(--success-color, #43a047); border-color: color-mix(in srgb, var(--hb) 70%, transparent); }
+  ha-card.err { --hb: var(--error-color, #db4437); border-color: color-mix(in srgb, var(--hb) 70%, transparent); }
+  .fill { position: absolute; inset: 0; background: color-mix(in srgb, var(--hb) 24%, transparent); transform: scaleX(0); transform-origin: left; pointer-events: none; }
+  .ic { width: 36px; height: 36px; border-radius: 50%; flex: none; display: grid; place-items: center; position: relative;
+        background: color-mix(in srgb, var(--hb) 20%, transparent); color: var(--hb); --mdc-icon-size: 20px; }
+  .tx { min-width: 0; display: flex; flex-direction: column; position: relative; }
+  .nm { font-size: 14px; font-weight: 500; line-height: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .st { font-size: 12px; line-height: 16px; color: var(--secondary-text-color); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  ha-card.err .st { color: var(--error-color, #db4437); }
+  @media (prefers-reduced-motion: reduce) { .fill { transition: none !important; } }
+`;
+
+if (!customElements.get('hold-button-card')) customElements.define('hold-button-card', HoldButtonCard);
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === 'hold-button-card')) {
+  window.customCards.push({
+    type: 'hold-button-card',
+    name: 'Hold button',
+    description: 'A tile you press and hold to run something, such as unlocking a door; a tap does nothing.',
   });
 }
 
