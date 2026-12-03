@@ -23,7 +23,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.7.2';
+const HC_VERSION = '0.7.3';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -49,8 +49,11 @@ const deg = (t) => {
 };
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
+// Same as Home Assistant's own navigate(): the `from` in the history state is what
+// lets a subview's back arrow go back to this page (and its scroll position)
+// instead of falling back to the dashboard's first view.
 function navigate(path) {
-  history.pushState(null, '', path);
+  history.pushState({ from: location.pathname + location.search }, '', path);
   window.dispatchEvent(new CustomEvent('location-changed', { detail: { replace: false } }));
 }
 
