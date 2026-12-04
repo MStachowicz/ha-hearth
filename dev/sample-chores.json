@@ -1,0 +1,20 @@
+[
+  ["loading-dishwasher", "Loading dishwasher", "", "Kitchen", 5, 4],
+  ["unloading-dishwasher", "Unloading dishwasher", "", "Kitchen", 4, 5],
+  ["clean-sink", "Clean sink", "", "Kitchen", 2, 2],
+  ["cook-meal", "Cook meal", "", "Kitchen", 10, 8],
+  ["wiping-surfaces-small", "Wiping surfaces", "small", "Kitchen", 2, 2],
+  ["wiping-surfaces-large", "Wiping surfaces", "large", "Kitchen", 5, 4],
+  ["hoovering-small", "Hoovering", "small", "Cleaning", 3, 3],
+  ["hoovering-large", "Hoovering", "large", "Cleaning", 8, 7],
+  ["bathroom-full-clean", "Bathroom full clean", "", "Cleaning", 9, 8],
+  ["changing-bedsheets", "Changing bedsheets", "", "Cleaning", 5, 3],
+  ["loading-washing-machine", "Loading washing machine", "", "Laundry", 3, 4],
+  ["walk-the-dog-small", "Walk the dog", "small", "Pets", 6, 5],
+  ["walk-the-dog-big", "Walk the dog", "big", "Pets", 7, 8],
+  ["feeding-pets", "Feeding pets", "", "Pets", 1, 2],
+  ["litter-box", "Litter box", "", "Pets", 9, 8],
+  ["grocery-shopping", "Grocery shopping", "", "Errands", 10, 8],
+  ["taking-bins-out", "Taking bins out", "", "Errands", 2, 3],
+  ["ironing", "Ironing", "", "Laundry", null, 6]
+]

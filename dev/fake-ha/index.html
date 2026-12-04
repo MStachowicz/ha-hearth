@@ -1,0 +1,89 @@
+<!doctype html>
+<!-- A fake Home Assistant for trying the chores card in a browser, with no Home Assistant at all.
+     Serve it with: node dev/fake-ha/serve.js  (then http://127.0.0.1:8765/)
+     The hearth actions are imitated in memory; ?p=all or ?p=history opens the other pages. -->
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#111;color:#e1e1e1;font-family:Roboto,system-ui,sans-serif;--primary-text-color:#e1e1e1;--secondary-text-color:#a3a3a3;--card-background-color:#1c1c1c;--ha-card-background:#1c1c1c;--divider-color:rgba(225,225,225,0.12);--primary-color:#03a9f4}
+ha-card{display:flex;background:#1c1c1c;border-radius:12px;border:1px solid rgba(225,225,225,0.08)}
+.wrap{max-width:420px;margin:0 auto;padding:12px}
+nav{display:flex;gap:8px;padding:8px 12px;max-width:420px;margin:0 auto}
+nav button{flex:1;height:36px}
+#who{font-size:12px;color:#a3a3a3;text-align:center}
+</style></head><body>
+<nav><button onclick="go('main')">Main</button><button onclick="go('all')">All</button><button onclick="go('history')">History</button><button onclick="switchUser()">Switch user</button></nav>
+<div id="who"></div>
+<div class="wrap" id="w"></div>
+<script>
+const PEOPLE = ['michal', 'darya'];
+const data = { people: PEOPLE, chores: [], log: [] };
+const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+const label = (c) => (c.size ? `${c.name} (${c.size})` : c.name);
+const points = (c) => (PEOPLE.every((p) => c.scores[p] > 0) ? PEOPLE.reduce((a, p) => a + c.scores[p], 0) : null);
+// Sample chores: [name, size, group, darya, michal]; null = not scored yet.
+[['Cook meal', '', 'Kitchen', 8, 10], ['Clean sink', '', 'Kitchen', 2, 2], ['Loading dishwasher', '', 'Kitchen', 4, 5],
+ ['Hoovering', 'small', 'Cleaning', 3, 3], ['Hoovering', 'large', 'Cleaning', 7, 8], ['Walk the dog', 'small', 'Pets', 6, 5],
+ ['Walk the dog', 'big', 'Pets', 8, 7], ['Feeding pets', '', 'Pets', 1, 2], ['Ironing', '', 'Laundry', null, 6]]
+  .forEach(([name, size, group, darya, michal]) => {
+    const scores = {};
+    if (darya != null) scores.darya = darya;
+    if (michal != null) scores.michal = michal;
+    data.chores.push({ key: slug(size ? `${name}-${size}` : name), name, size, group, scores, added_by: 'darya', added_at: new Date(Date.now() - 30 * 864e5).toISOString() });
+  });
+let n = 0;
+const addEntry = (key, who, time, by) => {
+  const c = data.chores.find((x) => x.key === key);
+  data.log.push({ id: 'e' + ++n, chore: key, label: label(c), group: c.group, who, points: points(c), time, by: by || who });
+};
+['cook-meal', 'walk-the-dog-big', 'hoovering-small', 'ironing', 'clean-sink', 'feeding-pets'].forEach((k, i) =>
+  [1, 30, 80, 200].forEach((h, j) => addEntry(k, (i + j) % 3 ? 'michal' : 'darya', new Date(Date.now() - (h + i * 7) * 3600e3).toISOString())));
+
+// The fake connection: one subscription, re-sent after every change, like Hearth's websocket command.
+const subs = new Set();
+const send = () => setTimeout(() => subs.forEach((cb) => cb(JSON.parse(JSON.stringify(data)))), 40);
+const fail = (msg) => { throw new Error(msg); };
+const chore = (key) => data.chores.find((c) => c.key === key) || fail(`No chore ${key}`);
+const ACTIONS = {
+  log_chore: (d) => { const c = chore(d.chore); data.log.push({ id: d.id || 'e' + ++n, chore: c.key, label: label(c), group: c.group, who: d.person || me(), points: points(c), time: new Date().toISOString(), by: me() }); },
+  remove_entry: (d) => { const i = data.log.findIndex((e) => e.id === d.id); if (i < 0) fail('No such entry'); data.log.splice(i, 1); },
+  add_chore: (d) => { const key = d.key || slug(d.size ? `${d.name}-${d.size}` : d.name); if (data.chores.some((c) => c.key === key)) fail('There is already a chore called that'); data.chores.push({ key, name: d.name, size: d.size || '', group: d.group || 'Other', scores: d.scores || {}, added_by: d.added_by || me(), added_at: new Date().toISOString() }); },
+  update_chore: (d) => Object.assign(chore(d.chore), ...['name', 'size', 'group'].filter((f) => d[f] !== undefined).map((f) => ({ [f]: d[f] }))),
+  set_score: (d) => { const c = chore(d.chore); const p = d.person || me(); if (d.score == null) delete c.scores[p]; else c.scores[p] = d.score; },
+  delete_chore: (d) => { const keys = [].concat(d.chore); data.chores = data.chores.filter((c) => !keys.includes(c.key)); },
+};
+const hass = {
+  user: { id: 'u-m', name: 'Michal' },
+  states: {
+    'person.michal': { attributes: { friendly_name: 'Michal', user_id: 'u-m' } },
+    'person.darya': { attributes: { friendly_name: 'Darya', user_id: 'u-d' } },
+  },
+  connection: {
+    subscribeMessage(cb, msg) {
+      if (msg.type !== 'hearth/chores/subscribe') return Promise.reject(new Error('Unknown command ' + msg.type));
+      subs.add(cb); send();
+      return Promise.resolve(() => { subs.delete(cb); return Promise.resolve(); });
+    },
+  },
+  async callService(domain, service, d) {
+    console.log('CALL', domain, service, JSON.stringify(d));
+    if (domain !== 'hearth') return; // e.g. notify: only logged
+    (ACTIONS[service] || fail(`No action hearth.${service}`))(d || {});
+    send();
+  },
+};
+const me = () => (hass.user.id === 'u-m' ? 'michal' : 'darya');
+window.data = data;
+let card, page = new URLSearchParams(location.search).get('p') || 'main';
+function go(p) {
+  page = p;
+  const w = document.getElementById('w'); w.innerHTML = '';
+  card = document.createElement('chores-card');
+  card.setConfig({ page, people: [{ person: 'person.michal', color: '#6fa8ff', notify: 'notify.mobile_app_michal' }, { person: 'person.darya', color: '#f2a65a', notify: 'notify.mobile_app_darya' }], all_path: '?p=all', history_path: '?p=history' });
+  w.appendChild(card); card.hass = hass;
+  document.getElementById('who').textContent = `Signed in as ${hass.user.name}`;
+}
+function switchUser() { hass.user = hass.user.id === 'u-m' ? { id: 'u-d', name: 'Darya' } : { id: 'u-m', name: 'Michal' }; go(page); }
+</script>
+<script src="hearth.js"></script>
+<script>go(page);</script>
+</body></html>

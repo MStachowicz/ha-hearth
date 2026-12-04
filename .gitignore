@@ -1,0 +1,4 @@
+# The throwaway test Home Assistant's data and its login stay on the machine that runs it.
+dev/ha-config/
+dev/cred.json
+node_modules/

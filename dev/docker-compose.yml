@@ -1,0 +1,14 @@
+# A throwaway Home Assistant for testing Hearth before a release: http://localhost:8124
+# Its data lives in ha-config/ (not in git). Hearth is mounted read-only from this repo,
+# so a code change only needs a restart of this container: docker compose restart
+services:
+  ha:
+    image: ghcr.io/home-assistant/home-assistant:stable
+    container_name: hearth-test-ha
+    ports:
+      - "8124:8123"
+    volumes:
+      - ./ha-config:/config
+      - ../custom_components/hearth:/config/custom_components/hearth:ro
+    environment:
+      - TZ=Europe/London
