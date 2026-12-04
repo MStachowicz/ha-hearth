@@ -30,7 +30,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.13.0';
+const HC_VERSION = '0.13.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -5306,7 +5306,7 @@ class ChoresCard extends HTMLElement {
       .map((g) => {
         const inG = m.chores.filter((c) => c.group === g);
         if (!inG.length) return '';
-        const names = [...new Set(inG.map((c) => c.name))];
+        const names = [...new Set(inG.map((c) => c.name))].sort((x, y) => x.localeCompare(y));
         const rows = names
           .map((n) => {
             const vs = inG.filter((c) => c.name === n);
