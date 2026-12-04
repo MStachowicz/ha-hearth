@@ -225,6 +225,35 @@ data: {}                              # optional: extra data for the action
 
 At rest the status line shows the hint. With `show_last: true` it shows the most recent of the `last` event (who opened it, from the door system) and the entity's own last press (with the person who pressed it in Home Assistant).
 
+## Chores card
+
+Log who's done which chore. Every chore has a difficulty score from 1 to 10 from each person, and logging it gives that person the scores added together as points. Nothing is scheduled or assigned: it only records who did what.
+
+```yaml
+type: custom:chores-card
+page: main                            # main, all or history (one card per page, e.g. a view and two subviews)
+chores: todo.chores                   # a Local To-do list: one item per chore
+log: todo.chores_log                  # a Local To-do list: one item per time a chore was done
+people:
+  - person: person.michal
+    color: '#6fa8ff'                  # optional
+    notify: notify.mobile_app_iphone  # optional: told when the other person adds or scores a chore
+  - person: person.darya
+    color: '#f2a65a'
+    notify: notify.mobile_app_darya_s_phone
+all_path: /home-dashboard/chores-all          # optional: default is the current path's sibling chores-all
+history_path: /home-dashboard/chores-history  # optional: likewise chores-history
+groups: [Kitchen, Cleaning, Laundry, Pets, Errands]  # optional: the order of groups
+```
+
+- **main:** each person's points for the last 7 days and the split, points per week for 8 weeks, a "Log a chore" grid of the chosen person's most-logged chores (with Undo), the latest entries and who does what in each group.
+- **all:** every chore by group, with a log button per size. Tapping a name shows the scores, lets you change yours, or deletes the chore. Chores waiting for your score are listed at the top.
+- **history:** every entry, by day, with totals by month, a search box and a filter per person. Tapping an entry lets you remove it.
+
+A new chore is scored by whoever adds it; it gets points once everyone has scored it, and each score stays hidden from the others until then. It can be logged before that: those entries get their points once it's scored. Changing a score later doesn't change points already logged.
+
+The chore and log items keep their data as JSON in the item's description, so don't edit them in the To-do panel. A chore added there by name alone shows up as a new chore waiting for everyone's score.
+
 ## Licence
 
 MIT

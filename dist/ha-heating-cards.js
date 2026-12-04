@@ -16,6 +16,8 @@
  *                                   windows, how it knows it's you, system, log, settings.
  *   custom:security-tile            Home view tile: hold to arm Night or disarm, tap in an alarm.
  *   custom:security-badge           Security state badge.
+ *   custom:chores-card              Chores: who did what, points from both people's scores
+ *                                   (page: main, all or history), kept in two Local To-do lists.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
@@ -28,7 +30,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.12.0';
+const HC_VERSION = '0.13.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -4672,6 +4674,1020 @@ if (!window.customCards.some((c) => c.type === 'security-card')) {
 window.customBadges = window.customBadges || [];
 if (!window.customBadges.some((b) => b.type === 'security-badge')) {
   window.customBadges.push({ type: 'security-badge', name: 'Security', description: 'Security state, coloured; opens the Security tab.' });
+}
+
+/* ======================================================================
+ * Chores: who's done what, with points from both people's scores
+ *
+ * Two Local To-do lists hold everything, so it's kept for good, backed up with
+ * Home Assistant and writable by any user:
+ *   chores  one item per chore (per size), description JSON
+ *           {k: key, n: name, s: size, g: group, sc: {michal: 3, darya: 4}, by, at}
+ *   log     one item per time a chore was done, description JSON
+ *           {c: chore key, n: label, w: who, p: points then (null until scored), t: ISO time, by, k}
+ * Points for a chore are the sum of everyone's scores, once all have scored it.
+ * ==================================================================== */
+
+const CH_COLORS = ['#6fa8ff', '#f2a65a', '#81c784', '#ba68c8'];
+const CH_GROUPS = ['Kitchen', 'Cleaning', 'Laundry', 'Pets', 'Errands'];
+const CH_UNDO_MS = 15 * 60000;
+const CH_DAY = 864e5;
+
+const chLists = {};
+// One live subscription per to-do list, shared by every chores card and dialog.
+function chList(hass, entity, cb) {
+  let l = chLists[entity];
+  if (!l) l = chLists[entity] = { items: null, subs: new Set(), unsub: null, starting: false, error: null };
+  clearTimeout(l.idle);
+  l.subs.add(cb);
+  if (!l.unsub && !l.starting) {
+    l.starting = true;
+    hass.connection
+      .subscribeMessage(
+        (msg) => {
+          l.items = msg.items || [];
+          l.error = null;
+          l.subs.forEach((f) => f());
+        },
+        { type: 'todo/item/subscribe', entity_id: entity }
+      )
+      .then((u) => {
+        l.unsub = u;
+        l.starting = false;
+      })
+      .catch((e) => {
+        l.starting = false;
+        l.error = (e && e.message) || String(e);
+        l.subs.forEach((f) => f());
+      });
+  }
+  if (l.items) setTimeout(cb);
+  return () => {
+    l.subs.delete(cb);
+    if (l.subs.size) return;
+    // Moving between the Chores pages drops and picks up a card: keep it for a bit.
+    l.idle = setTimeout(() => {
+      if (l.subs.size || !l.unsub) return;
+      l.unsub();
+      l.unsub = null;
+      l.items = null;
+    }, 30000);
+  };
+}
+
+const chJson = (s) => {
+  try {
+    const j = JSON.parse(s || '');
+    return j && typeof j === 'object' ? j : {};
+  } catch (e) {
+    return {};
+  }
+};
+const chSlug = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chore';
+const chLabel = (c) => (c.size ? `${c.name} (${c.size})` : c.name);
+const chNum = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
+
+function chPeople(hass, cfg) {
+  return cfg.people.map((p, i) => {
+    const s = hass.states[p.person];
+    const key = p.key || String(p.person).split('.')[1];
+    return {
+      key,
+      name: p.name || (s && s.attributes.friendly_name) || key,
+      color: p.color || CH_COLORS[i % CH_COLORS.length],
+      pic: s && s.attributes.entity_picture,
+      user: s && s.attributes.user_id,
+      notify: p.notify || null,
+    };
+  });
+}
+
+function chPoints(c, people) {
+  const s = people.map((p) => chNum(c.scores[p.key]));
+  return s.every((x) => x !== null && x > 0) ? s.reduce((a, b) => a + b, 0) : null;
+}
+
+function chModel(hass, cfg) {
+  const people = chPeople(hass, cfg);
+  const me = people.find((p) => hass.user && p.user === hass.user.id) || people[0];
+  const cl = chLists[cfg.chores];
+  const ll = chLists[cfg.log];
+  const chores = ((cl && cl.items) || []).map((it, i) => {
+    const j = chJson(it.description);
+    return { uid: it.uid, key: j.k || it.uid, name: j.n || it.summary, size: j.s || '', group: j.g || 'Other', scores: j.sc || {}, by: j.by || null, at: j.at || null, j, order: i };
+  });
+  const byKey = {};
+  chores.forEach((c) => {
+    c.pts = chPoints(c, people);
+    byKey[c.key] = c;
+  });
+  const log = ((ll && ll.items) || [])
+    .map((it) => {
+      const j = chJson(it.description);
+      const c = byKey[j.c];
+      const p = chNum(j.p);
+      return { uid: it.uid, k: j.k || null, chore: j.c || null, c, label: c ? chLabel(c) : j.n || String(it.summary || '').replace(/ · [^·]*$/, ''), group: c ? c.group : j.g || 'Other', who: j.w, t: Date.parse(j.t || '') || 0, by: j.by || null, pts: p !== null ? p : c ? c.pts : null };
+    })
+    .filter((e) => e.who && e.t)
+    .sort((a, b) => b.t - a.t);
+  return {
+    people,
+    me,
+    other: people.find((p) => p !== me),
+    chores,
+    byKey,
+    log,
+    ready: !!(cl && cl.items && ll && ll.items),
+    error: (cl && cl.error) || (ll && ll.error) || null,
+    mine: chores.filter((c) => chNum(c.scores[me.key]) === null),
+  };
+}
+
+const chPath = (cfg, which) => cfg[`${which}_path`] || `${location.pathname.replace(/\/[^/]*$/, '')}/chores-${which}`;
+
+function chWhen(t) {
+  if (Date.now() - t < 60000) return 'Just now';
+  const d = new Date(t);
+  const mid = new Date();
+  mid.setHours(0, 0, 0, 0);
+  const dm = new Date(t);
+  dm.setHours(0, 0, 0, 0);
+  const days = Math.round((mid - dm) / CH_DAY);
+  const day = days === 0 ? 'Today' : days === 1 ? 'Yesterday' : days < 7 ? SHORT[dayIdx(d)] : d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  return `${day} ${clock(d)}`;
+}
+
+function chDayTitle(dm) {
+  const d = new Date(dm);
+  const mid = new Date();
+  mid.setHours(0, 0, 0, 0);
+  const days = Math.round((mid - dm) / CH_DAY);
+  const opts = { weekday: 'short', day: 'numeric', month: 'short' };
+  if (d.getFullYear() !== mid.getFullYear()) opts.year = 'numeric';
+  const date = d.toLocaleDateString('en-GB', opts).replace(',', '');
+  return days === 0 ? `Today · ${date}` : days === 1 ? `Yesterday · ${date}` : date;
+}
+
+const chAvatar = (p, size = 40) =>
+  p.pic
+    ? `<img class="av" src="${esc(p.pic)}" alt="" style="width:${size}px;height:${size}px;border:2px solid ${p.color}">`
+    : `<span class="av" style="width:${size}px;height:${size}px;font-size:${Math.round(size * 0.4)}px;background:color-mix(in srgb, ${p.color} 18%, transparent);color:${p.color}">${esc(p.name.charAt(0))}</span>`;
+
+const chDot = (p) =>
+  p
+    ? `<span class="av" style="width:28px;height:28px;font-size:12px;background:color-mix(in srgb, ${p.color} 18%, transparent);color:${p.color}">${esc(p.name.charAt(0))}</span>`
+    : `<span class="av" style="width:28px;height:28px"></span>`;
+
+async function chAddLog(hass, cfg, m, chore, whoKey) {
+  const k = Math.random().toString(36).slice(2, 10);
+  const who = m.people.find((p) => p.key === whoKey) || m.me;
+  await hass.callService(
+    'todo',
+    'add_item',
+    { item: `${chLabel(chore)} · ${who.name}`, description: JSON.stringify({ v: 1, c: chore.key, n: chLabel(chore), g: chore.group, w: who.key, p: chore.pts, t: new Date().toISOString(), by: m.me.key, k }) },
+    { entity_id: cfg.log }
+  );
+  return k;
+}
+
+// The new item reaches us through the subscription a moment after add_item: wait for it.
+async function chRemoveLogByK(hass, cfg, k) {
+  for (let i = 0; i < 20; i++) {
+    const it = ((chLists[cfg.log] && chLists[cfg.log].items) || []).find((x) => chJson(x.description).k === k);
+    if (it) return hass.callService('todo', 'remove_item', { item: it.uid }, { entity_id: cfg.log });
+    await new Promise((r) => setTimeout(r, 150));
+  }
+  throw new Error("couldn't find that entry");
+}
+
+function chSaveChore(hass, cfg, c, changes) {
+  const j = { ...c.j, v: 1, k: c.key, n: c.name, s: c.size, g: c.group, ...changes };
+  return hass.callService('todo', 'update_item', { item: c.uid, description: JSON.stringify(j) }, { entity_id: cfg.chores });
+}
+
+function chNotify(hass, person, title, message, path) {
+  if (!person || !person.notify) return Promise.resolve();
+  const svc = String(person.notify).replace(/^notify\./, '');
+  return hass
+    .callService('notify', svc, { title, message, data: { url: path, clickAction: path, actions: [{ action: 'URI', title: 'Open', uri: path }] } })
+    .catch(() => {});
+}
+
+const CH_CSS = `
+  .stack { display: flex; flex-direction: column; gap: 12px; }
+  ha-card { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
+  h1, h2 { margin: 0; font-weight: 500; }
+  h1 { font-size: 24px; } h2 { font-size: 16px; }
+  .row { display: flex; align-items: center; gap: 12px; }
+  .grow { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+  .sub { font-size: 12px; color: var(--secondary-text-color); line-height: 1.35; }
+  .nm { font-size: 14px; }
+  .hdr { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .av { border-radius: 50%; flex: none; display: flex; align-items: center; justify-content: center; font-weight: 500; object-fit: cover; box-sizing: border-box; }
+  .big { font-size: 26px; font-weight: 500; font-variant-numeric: tabular-nums; line-height: 1.15; }
+  .two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .split { display: flex; height: 12px; border-radius: 6px; overflow: hidden; gap: 2px; background: var(--hc-track); }
+  .split.thin { height: 8px; border-radius: 4px; }
+  .split span { display: block; height: 100%; }
+  .ends { display: flex; justify-content: space-between; gap: 8px; font-variant-numeric: tabular-nums; }
+  .chart { display: flex; align-items: flex-end; gap: 8px; height: 110px; border-bottom: 1px solid var(--hc-line); }
+  .wk { flex: 1; display: flex; align-items: flex-end; justify-content: center; gap: 2px; height: 100%; }
+  .wk span { width: 40%; border-radius: 3px 3px 0 0; }
+  .wl { display: flex; gap: 8px; }
+  .wl span { flex: 1; text-align: center; font-size: 10px; color: var(--secondary-text-color); white-space: nowrap; }
+  .icon-btn { width: 44px; height: 44px; border-radius: 50%; border: 0; background: none; display: flex; align-items: center; justify-content: center; color: var(--secondary-text-color); flex: none; }
+  .icon-btn svg { width: 22px; height: 22px; }
+  .segs { display: flex; gap: 8px; }
+  .seg { flex: 1; height: 40px; border-radius: 999px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; min-width: 0; }
+  .seg.on { background: var(--primary-text-color); color: var(--card-background-color, #1c1c1c); border-color: var(--primary-text-color); }
+  .tiles { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 6px; min-height: 64px; padding: 10px 12px; border-radius: 12px; text-align: left;
+          background: color-mix(in srgb, var(--primary-text-color) 5%, transparent); border: 1px solid var(--hc-line); }
+  .tile b { font-weight: 400; font-size: 14px; line-height: 1.25; }
+  .tile span { display: flex; gap: 6px; align-items: center; }
+  .pts { font-size: 12px; font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: 999px; background: var(--hc-track); white-space: nowrap; flex: none; }
+  .pts.wait { color: #b9a3ec; background: rgba(164,139,224,0.15); }
+  .lnks { display: flex; gap: 8px; }
+  .lnk { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 44px; border-radius: 12px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; }
+  .lnk svg { width: 16px; height: 16px; }
+  .ghost { height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--hc-line); background: transparent; font-size: 13px; flex: none; }
+  .tlink { border: 0; background: none; color: var(--primary-color); font-size: 14px; min-height: 32px; padding: 0 4px; }
+  .toast { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border-radius: 10px; background: rgba(76,175,80,0.14); border: 1px solid rgba(76,175,80,0.4); }
+  .toast svg { color: #81c784; width: 18px; height: 18px; flex: none; }
+  .wbox { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; text-align: left; width: 100%; box-sizing: border-box;
+          background: rgba(164,139,224,0.12); border: 1px solid rgba(164,139,224,0.4); }
+  .wbox svg { color: #b9a3ec; width: 20px; height: 20px; flex: none; }
+  .le { display: flex; align-items: center; gap: 12px; min-height: 52px; border-top: 1px solid var(--hc-line); }
+  .le.btn { width: 100%; border-left: 0; border-right: 0; border-bottom: 0; background: none; text-align: left; padding: 0; }
+  .tm { width: 42px; flex: none; font-size: 13px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .crow { display: flex; flex-direction: column; gap: 6px; padding: 9px 0; border-top: 1px solid var(--hc-line); }
+  .cname { border: 0; background: none; padding: 0; text-align: left; display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; min-height: 36px; justify-content: center; }
+  .lb { height: 36px; min-width: 52px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--hc-line); background: color-mix(in srgb, var(--primary-text-color) 5%, transparent);
+        font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; flex: none; }
+  .lb.on { background: rgba(76,175,80,0.18); border-color: rgba(76,175,80,0.5); color: #a5d6a7; }
+  .sizes { display: flex; gap: 6px; flex-wrap: wrap; }
+  .far { color: #f5c46e; }
+  input.tx { font: inherit; font-size: 16px; height: 44px; border-radius: 10px; border: 1px solid var(--hc-line); background: transparent; color: var(--primary-text-color);
+             padding: 0 12px; box-sizing: border-box; width: 100%; }
+  .fl { display: flex; gap: 6px; flex-wrap: wrap; }
+  .fc { font-size: 13px; height: 36px; padding: 0 14px; border-radius: 999px; border: 1px solid var(--hc-line); background: transparent; }
+  .fc.on { background: var(--primary-text-color); color: var(--card-background-color, #1c1c1c); border-color: var(--primary-text-color); }
+  .scores { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; }
+  .sc { height: 48px; border-radius: 12px; border: 1px solid var(--hc-line); background: transparent; font-size: 16px; font-weight: 500; font-variant-numeric: tabular-nums; }
+  .sc.on { background: var(--c); border-color: var(--c); color: #10141a; }
+  .pri { height: 48px; border-radius: 12px; border: 0; background: var(--primary-text-color); color: var(--card-background-color, #1c1c1c); font-size: 15px; font-weight: 500; }
+  .pri:disabled { opacity: .35; cursor: default; }
+  .sec { height: 44px; border-radius: 12px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; }
+  .danger { color: #ef5350; border-color: rgba(239,83,80,0.5); }
+  .err { color: #ef5350; font-size: 12px; }
+  .bars { display: flex; flex-direction: column; gap: 8px; }
+  .bars .row { gap: 10px; }
+  .bars .who { width: 60px; font-size: 14px; }
+  .bars .track { flex: 1; height: 10px; border-radius: 5px; background: var(--hc-track); overflow: hidden; }
+  .bars .track span { display: block; height: 100%; border-radius: 5px; }
+  .bars .v { width: 22px; text-align: right; font-size: 14px; font-variant-numeric: tabular-nums; }
+  .total { padding: 12px; border-radius: 10px; background: var(--hc-panel); display: flex; align-items: baseline; gap: 8px; }
+  .total b { font-size: 28px; font-weight: 500; }
+  .stp { width: 36px; height: 36px; border-radius: 50%; border: 1px solid var(--hc-line); background: transparent; font-size: 18px; line-height: 1; display: flex; align-items: center; justify-content: center; flex: none; }
+  .stp:disabled { opacity: .35; cursor: default; }
+  .val { min-width: 28px; text-align: center; font-size: 16px; font-variant-numeric: tabular-nums; }
+  .var { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--hc-line); }
+  .empty { padding: 4px 0; }
+`;
+
+const CH_ICON = {
+  list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".8" fill="currentColor"/><circle cx="4.5" cy="12" r=".8" fill="currentColor"/><circle cx="4.5" cy="18" r=".8" fill="currentColor"/>',
+  tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+};
+const chIcon = (n) => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CH_ICON[n] || ICON[n]}</svg>`;
+
+class ChoresCard extends HTMLElement {
+  setConfig(config) {
+    if (!config || !config.chores || !config.log || !Array.isArray(config.people) || config.people.length < 2)
+      throw new Error('chores-card: chores, log and at least two people are required');
+    this._cfg = { page: 'main', ...config };
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._q = this._q || '';
+    this._filter = this._filter || 'all';
+    this._days = this._days || 14;
+    this._flashes = this._flashes || {};
+    this._last = null;
+    if (this._hass && this.isConnected) this._subscribe();
+    this._render(true);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (!this._subs && this.isConnected) this._subscribe();
+    const sig = this._cfg ? this._cfg.people.map((p) => (hass.states[p.person] ? hass.states[p.person].attributes.entity_picture : '')).join('|') + (hass.user && hass.user.id) : '';
+    if (sig !== this._hsig) {
+      this._hsig = sig;
+      this._render();
+    }
+    if (this._dlg) this._dlg.update(hass);
+  }
+
+  connectedCallback() {
+    if (this._hass && !this._subs) this._subscribe();
+    clearInterval(this._tick);
+    this._tick = setInterval(() => this._render(), 60000);
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    (this._subs || []).forEach((u) => u());
+    this._subs = null;
+  }
+
+  getCardSize() {
+    return 12;
+  }
+
+  getGridOptions() {
+    return { columns: 12, min_columns: 6 };
+  }
+
+  _subscribe() {
+    (this._subs || []).forEach((u) => u());
+    const f = () => this._render();
+    this._subs = [chList(this._hass, this._cfg.chores, f), chList(this._hass, this._cfg.log, f)];
+  }
+
+  _render(force) {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const m = chModel(this._hass, this._cfg);
+    this._m = m;
+    if (!this._who || !m.people.some((p) => p.key === this._who)) this._who = m.me.key;
+    const page = this._cfg.page;
+    let html;
+    if (m.error) html = `<ha-card><h2>Chores</h2><div class="sub">Couldn't read the chores lists: ${esc(m.error)}</div></ha-card>`;
+    else if (!m.ready) html = `<ha-card><div class="sub">Loading chores…</div></ha-card>`;
+    else if (page === 'history') return this._renderHistory(m, force);
+    else html = page === 'all' ? this._allPage(m) : this._mainPage(m);
+    if (!force && html === this._last) return;
+    this._last = html;
+    this.shadowRoot.innerHTML = `<style>:host{display:block}${BASE_CSS}${CH_CSS}</style><div class="stack">${html}</div>`;
+    this._wire(this.shadowRoot);
+    if (page === 'all' && m.ready) this._openFromUrl(m);
+  }
+
+  _wire(root) {
+    root.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', () => this._act(el.dataset.act, el.dataset)));
+  }
+
+  _openFromUrl(m) {
+    const key = new URLSearchParams(location.search).get('score');
+    if (!key || this._urlDone === key) return;
+    this._urlDone = key;
+    history.replaceState(history.state, '', location.pathname);
+    const c = m.byKey[key];
+    if (!c) return;
+    if (chNum(c.scores[m.me.key]) === null) this._dialog('score', { keys: [key] });
+    else this._dialog('details', { key });
+  }
+
+  _dialog(mode, opts = {}) {
+    if (this._dlg) this._dlg.close();
+    const d = document.createElement('chores-dialog');
+    this._dlg = d;
+    d.addEventListener('closed', () => {
+      if (this._dlg === d) this._dlg = null;
+    });
+    d.show(this, mode, opts);
+  }
+
+  _flash(k, chore, who) {
+    const m = this._m;
+    const p = m.people.find((x) => x.key === who);
+    const waiting = m.people.filter((x) => chNum(chore.scores[x.key]) === null).map((x) => x.name);
+    this._toast = {
+      k,
+      text: chore.pts !== null ? `${chLabel(chore)} · +${chore.pts} to ${p.name}` : `${chLabel(chore)} for ${p.name} · points once ${waiting.join(' and ')} ${waiting.length > 1 ? 'have' : 'has'} scored it`,
+    };
+    this._flashes[chore.key] = { k, until: Date.now() + 8000 };
+    this._render(true);
+    setTimeout(() => {
+      if (this._toast && this._toast.k === k) this._toast = null;
+      if (this._flashes[chore.key] && this._flashes[chore.key].k === k) delete this._flashes[chore.key];
+      this._render(true);
+    }, 8000);
+  }
+
+  async _act(a, d = {}) {
+    const h = this._hass;
+    const c = this._cfg;
+    const m = this._m;
+    try {
+      if (a === 'who') {
+        this._who = d.k;
+        this._render(true);
+      } else if (a === 'log') {
+        const ch = m.byKey[d.key];
+        if (!ch) return;
+        const who = this._who || m.me.key;
+        window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
+        const k = await chAddLog(h, c, m, ch, who);
+        this._flash(k, ch, who);
+      } else if (a === 'undo') {
+        if (this._toast && this._toast.k === d.k) this._toast = null;
+        Object.keys(this._flashes).forEach((key) => this._flashes[key].k === d.k && delete this._flashes[key]);
+        this._render(true);
+        await chRemoveLogByK(h, c, d.k);
+      } else if (a === 'remove') {
+        await h.callService('todo', 'remove_item', { item: d.uid }, { entity_id: c.log });
+      } else if (a === 'go') navigate(chPath(c, d.to));
+      else if (a === 'new') this._dialog('new');
+      else if (a === 'score') this._dialog('score', { keys: d.key ? [d.key] : m.mine.map((x) => x.key) });
+      else if (a === 'details') {
+        const ch = m.byKey[d.key];
+        if (ch && chNum(ch.scores[m.me.key]) === null) this._dialog('score', { keys: [d.key] });
+        else this._dialog('details', { key: d.key });
+      } else if (a === 'entry') this._dialog('entry', { uid: d.uid });
+      else if (a === 'filter') {
+        this._filter = d.f;
+        this._render(true);
+      } else if (a === 'more') {
+        this._days += 14;
+        this._render(true);
+      }
+    } catch (e) {
+      this._err = `Didn't work: ${(e && e.message) || e}`;
+      this._render(true);
+      setTimeout(() => {
+        this._err = null;
+        this._render(true);
+      }, 6000);
+    }
+  }
+
+  _errLine() {
+    return this._err ? `<div class="err">${esc(this._err)}</div>` : '';
+  }
+
+  _whoSegs(m, long) {
+    return `<div class="segs">${[m.me].concat(m.people.filter((p) => p !== m.me))
+      .map((p) => {
+        const label = p === m.me ? (long ? 'Log for me' : `Me (${p.name})`) : long ? `Log for ${p.name}` : p.name;
+        return `<button class="seg ${this._who === p.key ? 'on' : ''}" data-act="who" data-k="${esc(p.key)}" aria-pressed="${this._who === p.key}">${esc(label)}</button>`;
+      })
+      .join('')}</div>`;
+  }
+
+  _waitBox(m) {
+    if (!m.mine.length) return '';
+    const n = m.mine.length;
+    const what = n === 1 ? `“${esc(chLabel(m.mine[0]))}” is waiting for your score` : `${n} chores are waiting for your score`;
+    return `<button class="wbox" data-act="score">${chIcon('clock')}<span class="grow"><span class="nm">${what}</span><span class="sub">Tap to score ${n === 1 ? 'it' : 'them'}</span></span>${icon('chev')}</button>`;
+  }
+
+  /* ---------- main page ---------- */
+
+  _mainPage(m) {
+    const now = Date.now();
+    const [a, b] = m.people;
+    const tot = {};
+    const cnt = {};
+    m.people.forEach((p) => {
+      tot[p.key] = 0;
+      cnt[p.key] = 0;
+    });
+    m.log.filter((e) => now - e.t < 7 * CH_DAY).forEach((e) => {
+      if (e.who in tot) {
+        tot[e.who] += e.pts || 0;
+        cnt[e.who]++;
+      }
+    });
+    const sum = tot[a.key] + tot[b.key];
+    const aPct = sum ? Math.round((tot[a.key] / sum) * 100) : 50;
+    const verdict = !sum ? 'Nothing logged yet' : Math.abs(aPct - 50) <= 3 ? 'Neck and neck' : `${(tot[a.key] >= tot[b.key] ? a : b).name} +${Math.abs(tot[a.key] - tot[b.key])}`;
+    const person = (p) => `<div class="row" style="gap:10px">${chAvatar(p)}<div class="grow"><span class="sub">${esc(p.name)}</span>
+      <span class="big" style="color:${p.color}">${tot[p.key]}</span><span class="sub">${cnt[p.key]} chore${cnt[p.key] === 1 ? '' : 's'}</span></div></div>`;
+
+    // Points per week, Monday to Sunday, the last 8 weeks.
+    const w0 = new Date();
+    w0.setHours(0, 0, 0, 0);
+    w0.setDate(w0.getDate() - dayIdx(w0));
+    const weeks = [];
+    for (let i = 7; i >= 0; i--) {
+      const s = new Date(w0);
+      s.setDate(s.getDate() - 7 * i);
+      weeks.push({ d: s, s: s.getTime(), v: {} });
+    }
+    m.log.forEach((e) => {
+      for (let i = weeks.length - 1; i >= 0; i--) {
+        if (e.t >= weeks[i].s) {
+          weeks[i].v[e.who] = (weeks[i].v[e.who] || 0) + (e.pts || 0);
+          break;
+        }
+      }
+    });
+    const max = Math.max(1, ...weeks.map((w) => Math.max(w.v[a.key] || 0, w.v[b.key] || 0)));
+    const bars = weeks
+      .map((w, i) => {
+        const op = i === weeks.length - 1 ? 1 : 0.55;
+        const tip = `Week of ${w.d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}: ${a.name} ${w.v[a.key] || 0}, ${b.name} ${w.v[b.key] || 0}`;
+        return `<div class="wk" title="${esc(tip)}" role="img" aria-label="${esc(tip)}">${[a, b]
+          .map((p) => `<span style="background:${p.color};opacity:${op};height:${(((w.v[p.key] || 0) / max) * 100).toFixed(1)}%"></span>`)
+          .join('')}</div>`;
+      })
+      .join('');
+    const labels = weeks
+      .map((w, i) => {
+        const d = w.d;
+        const first = i === 0 || d.getMonth() !== weeks[i - 1].d.getMonth();
+        return `<span>${i === weeks.length - 1 ? 'Now' : first ? d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }) : d.getDate()}</span>`;
+      })
+      .join('');
+
+    const hero = `<ha-card style="gap:14px">
+      <div class="row"><div class="grow"><h1>Chores</h1><span class="sub" style="font-size:13px">Last 7 days · points from your scores</span></div>
+        <button class="icon-btn" data-act="go" data-to="all" aria-label="All chores">${chIcon('list')}</button></div>
+      <div class="two">${person(a)}${person(b)}</div>
+      <div style="display:flex;flex-direction:column;gap:6px">
+        <div class="split"><span style="background:${a.color};width:${aPct}%"></span><span style="background:${b.color};flex:1"></span></div>
+        <div class="ends sub"><span>${sum ? `${aPct}%` : ''}</span><span style="color:var(--primary-text-color)">${esc(verdict)}</span><span>${sum ? `${100 - aPct}%` : ''}</span></div>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:6px"><span class="sub">Points per week</span><div class="chart">${bars}</div><div class="wl">${labels}</div></div>
+    </ha-card>`;
+
+    // Log a chore: the chosen person's most-logged chores, then the rest in list order.
+    const who = this._who;
+    const freq = {};
+    m.log.forEach((e) => {
+      if (e.who === who && e.chore && m.byKey[e.chore]) freq[e.chore] = (freq[e.chore] || 0) + 1;
+    });
+    const ranked = Object.keys(freq).sort((x, y) => freq[y] - freq[x] || (m.byKey[y].pts || 0) - (m.byKey[x].pts || 0));
+    m.chores.forEach((ch) => ranked.length < 6 && !ranked.includes(ch.key) && ranked.push(ch.key));
+    const tiles = ranked
+      .slice(0, 6)
+      .map((k) => {
+        const ch = m.byKey[k];
+        const pts = ch.pts !== null ? `<span class="pts">+${ch.pts}</span>` : `<span class="pts wait">Not scored</span>`;
+        return `<button class="tile" data-act="log" data-key="${esc(k)}" aria-label="Log ${esc(chLabel(ch))}"><b>${esc(ch.name)}</b><span>${pts}<span class="sub">${esc(ch.size)}</span></span></button>`;
+      })
+      .join('');
+    const whoP = m.people.find((p) => p.key === who);
+    const hint = who === m.me.key ? (Object.keys(freq).length ? 'Your most-logged chores. Tap one to log it.' : 'Tap a chore to log it.') : `${whoP.name}'s most-logged chores. Tap one to log it for ${whoP.name}.`;
+    const toast = this._toast
+      ? `<div class="toast" role="status">${chIcon('tick')}<span class="nm grow">${esc(this._toast.text)}</span><button class="ghost" data-act="undo" data-k="${esc(this._toast.k)}">Undo</button></div>`
+      : '';
+    const logCard = `<ha-card>
+      <h2>Log a chore</h2>
+      <div style="display:flex;flex-direction:column;gap:6px"><span class="sub">Who did it?</span>${this._whoSegs(m, false)}</div>
+      <span class="sub">${esc(hint)}</span>
+      <div class="tiles">${tiles || '<span class="sub">No chores yet.</span>'}</div>
+      ${toast}${this._errLine()}${this._waitBox(m)}
+      <div class="lnks"><button class="lnk" data-act="go" data-to="all">All ${m.chores.length} chores</button>
+        <button class="lnk" data-act="new">${icon('plus')}New chore</button></div>
+    </ha-card>`;
+
+    const recent = m.log
+      .slice(0, 8)
+      .map((e) => {
+        const p = m.people.find((x) => x.key === e.who);
+        const undo = e.k && e.by === m.me.key && now - e.t < CH_UNDO_MS ? `<button class="ghost" data-act="undo" data-k="${esc(e.k)}">Undo</button>` : '';
+        return `<div class="le">${chDot(p)}<div class="grow"><span class="nm">${esc(e.label)}</span><span class="sub">${esc(p ? p.name : e.who)} · ${chWhen(e.t)}</span></div>${undo}
+          <span class="pts ${e.pts === null ? 'wait' : ''}">${e.pts === null ? 'Not scored' : `+${e.pts}`}</span></div>`;
+      })
+      .join('');
+    const recentCard = `<ha-card style="gap:4px">
+      <div class="hdr" style="margin-bottom:6px"><h2>Recent</h2><button class="tlink" data-act="go" data-to="history">History</button></div>
+      ${recent || '<div class="sub empty">Nothing logged yet.</div>'}
+      ${m.log.length ? `<button class="ghost" style="align-self:flex-start;margin-top:8px" data-act="go" data-to="history">Everything you've logged</button>` : ''}
+    </ha-card>`;
+
+    // Who does what: share of each group's points, last 7 days.
+    const groups = {};
+    m.log.filter((e) => now - e.t < 7 * CH_DAY).forEach((e) => {
+      const g = (groups[e.group] = groups[e.group] || {});
+      g[e.who] = (g[e.who] || 0) + (e.pts || 0);
+    });
+    const order = (this._cfg.groups || CH_GROUPS).concat(Object.keys(groups).filter((g) => !(this._cfg.groups || CH_GROUPS).includes(g)));
+    const rows = order
+      .map((g) => {
+        const s = groups[g] || {};
+        const av = s[a.key] || 0;
+        const bv = s[b.key] || 0;
+        const t = av + bv;
+        return `<div style="display:flex;flex-direction:column;gap:4px">
+          <div class="ends"><span class="nm">${esc(g)}</span><span class="sub">${esc(a.name)} ${av} · ${esc(b.name)} ${bv}</span></div>
+          <div class="split thin">${t ? `<span style="background:${a.color};width:${((av / t) * 100).toFixed(1)}%"></span><span style="background:${b.color};flex:1"></span>` : ''}</div></div>`;
+      })
+      .join('');
+    const whatCard = `<ha-card><div><h2>Who does what</h2><span class="sub">Share of points, last 7 days</span></div>${rows}</ha-card>`;
+
+    return hero + logCard + recentCard + whatCard;
+  }
+
+  /* ---------- all chores ---------- */
+
+  _allPage(m) {
+    const now = Date.now();
+    const top = `<ha-card>
+      <div class="row"><div class="grow"><h2>All chores</h2><span class="sub">Tap a name for its scores. Tap the points to log it.</span></div>
+        <button class="ghost" style="height:40px;padding:0 14px" data-act="new">New chore</button></div>
+      ${this._whoSegs(m, true)}${this._errLine()}${this._waitBox(m)}</ha-card>`;
+    const others = m.chores.filter((c) => chNum(c.scores[m.me.key]) !== null && c.pts === null);
+    const waiting = others.length
+      ? `<ha-card style="gap:4px"><h2 style="margin-bottom:6px">Waiting for ${esc(m.other.name)}</h2>${others
+          .map((c) => `<div class="le"><span class="grow"><span class="nm">${esc(chLabel(c))}</span><span class="sub">You scored it ${c.scores[m.me.key]}. ${esc(m.other.name)}'s score is still to come.</span></span></div>`)
+          .join('')}</ha-card>`
+      : '';
+    const cfgGroups = this._cfg.groups || CH_GROUPS;
+    const groups = cfgGroups.concat([...new Set(m.chores.map((c) => c.group))].filter((g) => !cfgGroups.includes(g)));
+    const btn = (c) => {
+      const f = this._flashes[c.key];
+      if (f && f.until > now) return `<button class="lb on" data-act="undo" data-k="${esc(f.k)}" aria-label="Logged. Undo">Logged · undo</button>`;
+      const pts = c.pts !== null ? `+${c.pts}` : 'Log';
+      return `<button class="lb" data-act="log" data-key="${esc(c.key)}" aria-label="Log ${esc(chLabel(c))}">${c.size ? `${esc(c.size)} ` : ''}${pts}</button>`;
+    };
+    const cards = groups
+      .map((g) => {
+        const inG = m.chores.filter((c) => c.group === g);
+        if (!inG.length) return '';
+        const names = [...new Set(inG.map((c) => c.name))];
+        const rows = names
+          .map((n) => {
+            const vs = inG.filter((c) => c.name === n);
+            const single = vs.length === 1 && !vs[0].size;
+            let sub;
+            let far = false;
+            if (single) {
+              const c = vs[0];
+              if (c.pts === null) sub = chNum(c.scores[m.me.key]) === null ? 'Waiting for your score' : `Waiting for ${m.other.name}'s score`;
+              else {
+                const s = m.people.map((p) => Number(c.scores[p.key]));
+                far = Math.max(...s) - Math.min(...s) >= 3;
+                sub = m.people.map((p) => `${p.name} ${c.scores[p.key]}`).join(' · ') + (far ? ' · far apart' : '');
+              }
+            } else
+              sub = vs.map((c) => (c.pts === null ? `${c.size}: waiting` : `${c.size}: ${m.people.map((p) => c.scores[p.key]).join(' + ')}`)).join(' · ');
+            return `<div class="crow"><div class="row" style="gap:10px">
+                <button class="cname" data-act="details" data-key="${esc(vs[0].key)}"><span class="nm">${esc(n)}</span><span class="sub ${far ? 'far' : ''}">${esc(sub)}</span></button>
+                ${single ? btn(vs[0]) : ''}</div>
+              ${single ? '' : `<div class="sizes">${vs.map(btn).join('')}</div>`}</div>`;
+          })
+          .join('');
+        return `<ha-card style="gap:0"><h2 style="margin-bottom:6px">${esc(g)}</h2>${rows}</ha-card>`;
+      })
+      .join('');
+    return top + waiting + (cards || '<ha-card><div class="sub">No chores yet. Add one with New chore.</div></ha-card>');
+  }
+
+  /* ---------- history ---------- */
+
+  _renderHistory(m, force) {
+    const root = this.shadowRoot;
+    if (force || !root.querySelector('.hlist')) {
+      root.innerHTML = `<style>:host{display:block}${BASE_CSS}${CH_CSS}</style><div class="stack">
+        <ha-card><h2>By month</h2><div class="hmonths" style="display:flex;flex-direction:column;gap:10px"></div></ha-card>
+        <div style="display:flex;flex-direction:column;gap:8px;padding:0 4px">
+          <label class="sub" for="q">Find a chore</label>
+          <input id="q" class="tx" type="search" placeholder="e.g. bedsheets" autocomplete="off">
+          <div class="fl hchips"></div></div>
+        <div class="herr"></div>
+        <div class="hlist stack"></div>
+        <div class="hmore" style="display:flex;justify-content:center"></div></div>`;
+      const q = root.querySelector('#q');
+      q.value = this._q;
+      q.addEventListener('input', () => {
+        this._q = q.value;
+        this._fillHistory(this._m);
+      });
+    }
+    this._fillHistory(m);
+  }
+
+  _fillHistory(m) {
+    const root = this.shadowRoot;
+    const [a, b] = m.people;
+    const now = new Date();
+    // By month: the last six months that have anything logged.
+    const months = {};
+    m.log.forEach((e) => {
+      const d = new Date(e.t);
+      const key = d.getFullYear() * 12 + d.getMonth();
+      const mo = (months[key] = months[key] || { d, n: 0, v: {} });
+      mo.n++;
+      mo.v[e.who] = (mo.v[e.who] || 0) + (e.pts || 0);
+    });
+    const thisKey = now.getFullYear() * 12 + now.getMonth();
+    const keys = Object.keys(months).map(Number).sort((x, y) => y - x).slice(0, 6);
+    root.querySelector('.hmonths').innerHTML = keys.length
+      ? keys
+          .map((k) => {
+            const mo = months[k];
+            const av = mo.v[a.key] || 0;
+            const bv = mo.v[b.key] || 0;
+            const t = av + bv || 1;
+            const name = mo.d.toLocaleDateString('en-GB', { month: 'long', year: mo.d.getFullYear() === now.getFullYear() ? undefined : 'numeric' });
+            return `<div style="display:flex;flex-direction:column;gap:4px">
+              <div class="ends"><span class="nm">${esc(name)}${k === thisKey ? ' so far' : ''}</span><span class="sub">${mo.n} chore${mo.n === 1 ? '' : 's'}</span></div>
+              <div class="split thin"><span style="background:${a.color};width:${((av / t) * 100).toFixed(1)}%"></span><span style="background:${b.color};flex:1"></span></div>
+              <div class="ends sub"><span style="color:${a.color}">${esc(a.name)} ${av}</span><span style="color:${b.color}">${esc(b.name)} ${bv}</span></div></div>`;
+          })
+          .join('')
+      : '<div class="sub">Nothing logged yet.</div>';
+
+    const defs = [['all', 'Everyone']].concat(m.people.map((p) => [p.key, p.name]));
+    root.querySelector('.hchips').innerHTML = defs
+      .map(([id, label]) => `<button class="fc ${this._filter === id ? 'on' : ''}" data-act="filter" data-f="${esc(id)}" aria-pressed="${this._filter === id}">${esc(label)}</button>`)
+      .join('');
+    root.querySelector('.herr').innerHTML = this._errLine();
+
+    const q = this._q.trim().toLowerCase();
+    const keep = m.log.filter((e) => (this._filter === 'all' || e.who === this._filter) && (!q || e.label.toLowerCase().includes(q)));
+    const days = [];
+    keep.forEach((e) => {
+      const dm = new Date(e.t);
+      dm.setHours(0, 0, 0, 0);
+      const t = dm.getTime();
+      if (!days.length || days[days.length - 1].t !== t) days.push({ t, items: [] });
+      days[days.length - 1].items.push(e);
+    });
+    const shown = days.slice(0, this._days);
+    root.querySelector('.hlist').innerHTML = shown.length
+      ? shown
+          .map((day) => {
+            const tot = m.people.map((p) => `${p.name} ${day.items.filter((e) => e.who === p.key).reduce((s, e) => s + (e.pts || 0), 0)}`).join(' · ');
+            const rows = day.items
+              .map((e) => {
+                const p = m.people.find((x) => x.key === e.who);
+                return `<button class="le btn" data-act="entry" data-uid="${esc(e.uid)}"><span class="tm">${clock(new Date(e.t))}</span>${chDot(p)}
+                  <span class="nm grow">${esc(e.label)}</span><span class="pts ${e.pts === null ? 'wait' : ''}">${e.pts === null ? 'Not scored' : `+${e.pts}`}</span></button>`;
+              })
+              .join('');
+            return `<ha-card style="gap:0"><div class="hdr" style="margin-bottom:4px;align-items:baseline"><h2>${esc(chDayTitle(day.t))}</h2><span class="sub">${esc(tot)}</span></div>${rows}</ha-card>`;
+          })
+          .join('')
+      : `<ha-card><div class="sub">${m.log.length ? 'Nothing logged that matches.' : 'Nothing logged yet.'}</div></ha-card>`;
+    root.querySelector('.hmore').innerHTML = days.length > shown.length ? `<button class="ghost" style="height:40px;padding:0 16px" data-act="more">Older days</button>` : '';
+    ['.hchips', '.hlist', '.hmore'].forEach((s) => this._wire(root.querySelector(s)));
+  }
+}
+
+class ChoresDialog extends HTMLElement {
+  show(card, mode, opts = {}) {
+    this._card = card;
+    this._hass = card._hass;
+    this._mode = mode;
+    this._o = opts;
+    this._i = 0;
+    this._group = (card._cfg.groups || CH_GROUPS)[0];
+    this._name = '';
+    this._score = null;
+    this._phase = 'ask';
+    this._edits = {};
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}${CH_CSS}.sheet{gap:14px}.body{display:flex;flex-direction:column;gap:14px}</style>
+      <div class="scrim"></div>
+      <div class="sheet" role="dialog" aria-modal="true">
+        <div class="top"><div class="ttl"></div><button class="x" aria-label="Close">${icon('close')}</button></div>
+        <div class="body"></div>
+      </div>`;
+    const r = this.shadowRoot;
+    r.querySelector('.scrim').addEventListener('click', () => this.close());
+    r.querySelector('.x').addEventListener('click', () => this.close());
+    this._onKey = (e) => e.key === 'Escape' && this.close();
+    document.addEventListener('keydown', this._onKey);
+    document.body.appendChild(this);
+    this._unsub = [chList(this._hass, card._cfg.chores, () => this._live()), chList(this._hass, card._cfg.log, () => this._live())];
+    this._render();
+    const first = r.querySelector('input.tx');
+    (first || r.querySelector('.x')).focus();
+  }
+
+  update(hass) {
+    this._hass = hass;
+  }
+
+  close() {
+    document.removeEventListener('keydown', this._onKey);
+    (this._unsub || []).forEach((u) => u());
+    this.remove();
+    this.dispatchEvent(new Event('closed'));
+  }
+
+  get _cfg() {
+    return this._card._cfg;
+  }
+
+  _model() {
+    return chModel(this._hass, this._cfg);
+  }
+
+  // Redraw on list changes only where nothing is being typed or picked.
+  _live() {
+    if (this._mode === 'entry' || this._mode === 'details') this._render();
+  }
+
+  _render() {
+    const r = this.shadowRoot;
+    const m = this._model();
+    const [ttl, body] = this[`_page_${this._mode}`](m);
+    r.querySelector('.ttl').textContent = ttl;
+    r.querySelector('[role=dialog]').setAttribute('aria-label', ttl);
+    r.querySelector('.body').innerHTML = body + (this._err ? `<div class="err">${esc(this._err)}</div>` : '');
+    r.querySelectorAll('.body [data-act]').forEach((el) => el.addEventListener('click', () => this._act(el.dataset.act, el.dataset)));
+    const name = r.querySelector('#cname');
+    if (name) {
+      name.value = this._name;
+      name.addEventListener('input', () => {
+        this._name = name.value;
+        const add = r.querySelector('[data-act=add]');
+        if (add) add.disabled = !(this._name.trim() && this._score);
+      });
+    }
+  }
+
+  _scoreGrid(m) {
+    return `<div class="scores" style="--c:${m.me.color}">${[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      .map((v) => `<button class="sc ${this._score === v ? 'on' : ''}" data-act="pick" data-v="${v}" aria-pressed="${this._score === v}">${v}</button>`)
+      .join('')}</div>`;
+  }
+
+  _bars(m, c) {
+    return `<div class="bars">${m.people
+      .map((p) => `<div class="row"><span class="who">${esc(p.name)}</span><span class="track"><span style="background:${p.color};width:${Number(c.scores[p.key]) * 10}%"></span></span><span class="v">${esc(c.scores[p.key])}</span></div>`)
+      .join('')}</div>`;
+  }
+
+  _page_new(m) {
+    if (this._phase === 'done') {
+      const c = m.byKey[this._newKey];
+      return [
+        'Chore added',
+        `<div class="sub" style="font-size:14px;color:var(--primary-text-color)">${esc(c ? chLabel(c) : this._name)} is on the list.</div>
+         <div class="sub">${esc(m.other.name)} has been asked to score it too. You can log it already: its points are added once ${esc(m.other.name)} has scored it.</div>
+         <button class="pri" data-act="close">Done</button>`,
+      ];
+    }
+    const groups = this._cfg.groups || CH_GROUPS;
+    return [
+      'New chore',
+      `<div style="display:flex;flex-direction:column;gap:6px"><label class="sub" for="cname">What is it?</label><input id="cname" class="tx" type="text" autocomplete="off" placeholder="e.g. Ironing"></div>
+       <div style="display:flex;flex-direction:column;gap:6px"><span class="sub">Group</span><div class="fl">${groups
+         .map((g) => `<button class="fc ${this._group === g ? 'on' : ''}" data-act="group" data-g="${esc(g)}">${esc(g)}</button>`)
+         .join('')}</div></div>
+       <div><div class="nm" style="font-weight:500">How hard is it for you?</div><div class="sub">1 is very easy, 10 is very hard. ${esc(m.other.name)} won't see your score until they've given theirs.</div></div>
+       ${this._scoreGrid(m)}
+       <button class="pri" data-act="add" ${this._name.trim() && this._score ? '' : 'disabled'}>Add and ask ${esc(m.other.name)}</button>`,
+    ];
+  }
+
+  _page_score(m) {
+    const keys = this._o.keys || [];
+    const c = m.byKey[keys[this._i]];
+    const left = keys.slice(this._i + 1).filter((k) => m.byKey[k] && chNum(m.byKey[k].scores[m.me.key]) === null).length;
+    const next = left ? `<button class="pri" data-act="next">Next (${left} more)</button>` : `<button class="pri" data-act="close">Done</button>`;
+    if (!c) return ['Score a chore', `<div class="sub">That chore isn't on the list any more.</div>${next}`];
+    if (this._phase === 'done') {
+      if (c.pts === null)
+        return [chLabel(c), `<div class="sub" style="font-size:14px;color:var(--primary-text-color)">Saved: you scored it ${esc(c.scores[m.me.key])}.</div><div class="sub">Its points are set once ${esc(m.other.name)} has scored it too.</div>${next}`];
+      const s = m.people.map((p) => Number(c.scores[p.key]));
+      const gap = Math.max(...s) - Math.min(...s);
+      return [
+        `${chLabel(c)} is ready`,
+        `${this._bars(m, c)}<div class="total"><b>${c.pts}</b><span class="sub">points each time: your scores added together</span></div>
+         <div class="sub">${gap >= 3 ? `Your scores are ${gap} apart. Worth a chat: either of you can change your score from All chores.` : 'Your scores are close.'}</div>${next}`,
+      ];
+    }
+    const by = m.people.find((p) => p.key === c.by);
+    return [
+      chLabel(c),
+      `<div class="sub">${by && by !== m.me ? `${esc(by.name)} added it to ${esc(c.group)}.` : esc(c.group)} How hard is it for you? 1 is very easy, 10 is very hard.</div>
+       ${this._scoreGrid(m)}<button class="pri" data-act="save" ${this._score ? '' : 'disabled'}>Save my score</button>`,
+    ];
+  }
+
+  _page_details(m) {
+    const first = m.byKey[this._o.key];
+    if (!first) return ['Chore', `<div class="sub">That chore isn't on the list any more.</div><button class="pri" data-act="close">Done</button>`];
+    const vs = m.chores.filter((c) => c.name === first.name && c.group === first.group);
+    const done = m.log.filter((e) => vs.some((c) => c.key === e.chore));
+    const last = done[0];
+    const lastP = last && m.people.find((p) => p.key === last.who);
+    const rows = vs
+      .map((c) => {
+        const mine = this._edits[c.key] !== undefined ? this._edits[c.key] : chNum(c.scores[m.me.key]);
+        const theirs = m.people.filter((p) => p !== m.me).map((p) => `${p.name} ${chNum(c.scores[p.key]) === null ? 'not yet' : c.scores[p.key]}`).join(' · ');
+        const pts = c.pts !== null ? `${c.pts} points` : 'not scored yet';
+        return `<div class="var"><div class="grow"><span class="nm">${esc(c.size ? c.size.charAt(0).toUpperCase() + c.size.slice(1) : 'Your score')}</span><span class="sub">${esc(theirs)} · ${esc(pts)}</span></div>
+          <button class="stp" data-act="step" data-key="${esc(c.key)}" data-d="-1" aria-label="Lower my score" ${mine <= 1 ? 'disabled' : ''}>−</button>
+          <span class="val" style="color:${m.me.color}">${mine === null ? '–' : mine}</span>
+          <button class="stp" data-act="step" data-key="${esc(c.key)}" data-d="1" aria-label="Raise my score" ${mine >= 10 ? 'disabled' : ''}>+</button></div>`;
+      })
+      .join('');
+    const changed = Object.keys(this._edits).some((k) => m.byKey[k] && this._edits[k] !== chNum(m.byKey[k].scores[m.me.key]));
+    return [
+      first.name,
+      `<div class="sub">${esc(first.group)} · ${done.length ? `logged ${done.length} time${done.length === 1 ? '' : 's'}, last by ${esc(lastP ? lastP.name : last.who)} ${esc(chWhen(last.t).replace(/^(Today|Yesterday)/, (x) => x.toLowerCase()))}` : 'never logged'}</div>
+       <div><span class="sub">Your score${vs.length > 1 ? 's' : ''} (the − and + change ${vs.length > 1 ? 'them' : 'it'}). Points are everyone's scores added together.</span>${rows}</div>
+       <button class="pri" data-act="savescores" ${changed ? '' : 'disabled'}>Save my score${vs.length > 1 ? 's' : ''}</button>
+       <div class="sub">Changing a score doesn't change points already logged.</div>
+       <button class="sec danger" data-act="delete">${this._confirm ? 'Tap again to delete it' : `Delete ${vs.length > 1 ? 'this chore and its sizes' : 'this chore'}`}</button>`,
+    ];
+  }
+
+  _page_entry(m) {
+    const e = m.log.find((x) => x.uid === this._o.uid);
+    if (!e) return ['Entry', `<div class="sub">This entry has been removed.</div><button class="pri" data-act="close">Done</button>`];
+    const p = m.people.find((x) => x.key === e.who);
+    const by = m.people.find((x) => x.key === e.by);
+    const d = new Date(e.t);
+    return [
+      e.label,
+      `<div class="sub" style="font-size:14px;color:var(--primary-text-color)">${esc(p ? p.name : e.who)} · ${esc(d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }))} at ${clock(d)}</div>
+       <div class="sub">${e.pts === null ? 'Not scored yet' : `${e.pts} points`}${by && by !== p ? ` · logged by ${esc(by.name)}` : ''}</div>
+       <button class="sec danger" data-act="remove">${this._confirm ? 'Tap again to remove it' : 'Remove this entry'}</button>
+       <button class="pri" data-act="close">Close</button>`,
+    ];
+  }
+
+  async _act(a, d) {
+    const h = this._hass;
+    const cfg = this._cfg;
+    const m = this._model();
+    this._err = null;
+    try {
+      if (a === 'close') return this.close();
+      if (a === 'pick') this._score = Number(d.v);
+      else if (a === 'group') this._group = d.g;
+      else if (a === 'next') {
+        this._i++;
+        while (this._i < (this._o.keys || []).length && !(m.byKey[this._o.keys[this._i]] && chNum(m.byKey[this._o.keys[this._i]].scores[m.me.key]) === null)) this._i++;
+        this._phase = 'ask';
+        this._score = null;
+      } else if (a === 'add') {
+        const name = this._name.trim().replace(/\s+/g, ' ');
+        if (!name || !this._score) return;
+        if (m.chores.some((c) => chLabel(c).toLowerCase() === name.toLowerCase())) throw new Error(`there's already a chore called ${name}`);
+        let key = chSlug(name);
+        for (let n = 2; m.byKey[key]; n++) key = `${chSlug(name)}-${n}`;
+        const j = { v: 1, k: key, n: name, s: '', g: this._group, sc: { [m.me.key]: this._score }, by: m.me.key, at: new Date().toISOString() };
+        await h.callService('todo', 'add_item', { item: name, description: JSON.stringify(j) }, { entity_id: cfg.chores });
+        this._newKey = key;
+        this._phase = 'done';
+        chNotify(h, m.other, 'New chore', `${m.me.name} added “${name}” to ${this._group}. How hard is it for you, 1 to 10?`, `${chPath(cfg, 'all')}?score=${encodeURIComponent(key)}`);
+      } else if (a === 'save') {
+        const c = m.byKey[(this._o.keys || [])[this._i]];
+        if (!c || !this._score) return;
+        await chSaveChore(h, cfg, c, { sc: { ...c.scores, [m.me.key]: this._score } });
+        this._phase = 'done';
+        const after = { ...c, scores: { ...c.scores, [m.me.key]: this._score } };
+        const pts = chPoints(after, m.people);
+        const adder = m.people.find((p) => p.key === c.by);
+        if (pts !== null && adder && adder !== m.me)
+          chNotify(h, adder, 'Chore scored', `${m.me.name} scored “${chLabel(c)}” ${this._score}. With yours that makes ${pts} points.`, chPath(cfg, 'all'));
+        await new Promise((r) => setTimeout(r, 400)); // let the update come back before showing the result
+      } else if (a === 'step') {
+        const c = m.byKey[d.key];
+        const cur = this._edits[d.key] !== undefined ? this._edits[d.key] : chNum(c.scores[m.me.key]) || 5;
+        this._edits[d.key] = clamp(cur + Number(d.d), 1, 10);
+      } else if (a === 'savescores') {
+        for (const k of Object.keys(this._edits)) {
+          const c = m.byKey[k];
+          if (c && this._edits[k] !== chNum(c.scores[m.me.key])) await chSaveChore(h, cfg, c, { sc: { ...c.scores, [m.me.key]: this._edits[k] } });
+        }
+        this._edits = {};
+      } else if (a === 'delete') {
+        if (!this._confirm) {
+          this._confirm = true;
+          setTimeout(() => {
+            this._confirm = false;
+            if (this.isConnected) this._render();
+          }, 4000);
+        } else {
+          const first = m.byKey[this._o.key];
+          const uids = m.chores.filter((c) => first && c.name === first.name && c.group === first.group).map((c) => c.uid);
+          if (uids.length) await h.callService('todo', 'remove_item', { item: uids }, { entity_id: cfg.chores });
+          return this.close();
+        }
+      } else if (a === 'remove') {
+        if (!this._confirm) {
+          this._confirm = true;
+          setTimeout(() => {
+            this._confirm = false;
+            if (this.isConnected) this._render();
+          }, 4000);
+        } else {
+          await h.callService('todo', 'remove_item', { item: this._o.uid }, { entity_id: cfg.log });
+          return this.close();
+        }
+      }
+    } catch (e) {
+      this._err = `Didn't work: ${(e && e.message) || e}`;
+    }
+    this._render();
+  }
+}
+
+if (!customElements.get('chores-card')) customElements.define('chores-card', ChoresCard);
+if (!customElements.get('chores-dialog')) customElements.define('chores-dialog', ChoresDialog);
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === 'chores-card')) {
+  window.customCards.push({ type: 'chores-card', name: 'Chores', description: "Log who's done which chore, with points from both people's scores: overview, all chores and history pages." });
 }
 
 if (!customElements.get('heating-history-dialog')) customElements.define('heating-history-dialog', HeatingHistoryDialog);
