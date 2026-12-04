@@ -17,7 +17,7 @@
  *   custom:security-tile            Home view tile: hold to arm Night or disarm, tap in an alarm.
  *   custom:security-badge           Security state badge.
  *   custom:chores-card              Chores: who did what, points from both people's scores
- *                                   (page: main, all or history), kept in two Local To-do lists.
+ *                                   (page: main, all or history), stored by the Chores integration.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
@@ -30,7 +30,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.13.1';
+const HC_VERSION = '0.14.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -4679,13 +4679,14 @@ if (!window.customBadges.some((b) => b.type === 'security-badge')) {
 /* ======================================================================
  * Chores: who's done what, with points from both people's scores
  *
- * Two Local To-do lists hold everything, so it's kept for good, backed up with
- * Home Assistant and writable by any user:
- *   chores  one item per chore (per size), description JSON
- *           {k: key, n: name, s: size, g: group, sc: {michal: 3, darya: 4}, by, at}
- *   log     one item per time a chore was done, description JSON
- *           {c: chore key, n: label, w: who, p: points then (null until scored), t: ISO time, by, k}
- * Points for a chore are the sum of everyone's scores, once all have scored it.
+ * The data lives in the Chores integration (github.com/MStachowicz/ha-chores),
+ * which keeps it in Home Assistant's own storage. The card subscribes to
+ * chores/subscribe, which sends everything again after each change:
+ *   chores  [{key, name, size, group, scores: {michal: 3, darya: 4}, added_by, added_at}]
+ *   log     [{id, chore, label, group, who, points (null until scored), time, by}]
+ * and writes with the chores.* actions (log_chore, remove_entry, add_chore,
+ * set_score, delete_chore). Points for a chore are the sum of everyone's scores,
+ * once all have scored it.
  * ==================================================================== */
 
 const CH_COLORS = ['#6fa8ff', '#f2a65a', '#81c784', '#ba68c8'];
@@ -4693,11 +4694,10 @@ const CH_GROUPS = ['Kitchen', 'Cleaning', 'Laundry', 'Pets', 'Errands'];
 const CH_UNDO_MS = 15 * 60000;
 const CH_DAY = 864e5;
 
-const chLists = {};
-// One live subscription per to-do list, shared by every chores card and dialog.
-function chList(hass, entity, cb) {
-  let l = chLists[entity];
-  if (!l) l = chLists[entity] = { items: null, subs: new Set(), unsub: null, starting: false, error: null };
+// One live subscription, shared by every chores card and dialog.
+const chStore = { data: null, subs: new Set(), unsub: null, starting: false, error: null };
+function chSubscribe(hass, cb) {
+  const l = chStore;
   clearTimeout(l.idle);
   l.subs.add(cb);
   if (!l.unsub && !l.starting) {
@@ -4705,11 +4705,11 @@ function chList(hass, entity, cb) {
     hass.connection
       .subscribeMessage(
         (msg) => {
-          l.items = msg.items || [];
+          l.data = { chores: msg.chores || [], log: msg.log || [] };
           l.error = null;
           l.subs.forEach((f) => f());
         },
-        { type: 'todo/item/subscribe', entity_id: entity }
+        { type: 'chores/subscribe' }
       )
       .then((u) => {
         l.unsub = u;
@@ -4721,7 +4721,7 @@ function chList(hass, entity, cb) {
         l.subs.forEach((f) => f());
       });
   }
-  if (l.items) setTimeout(cb);
+  if (l.data) setTimeout(cb);
   return () => {
     l.subs.delete(cb);
     if (l.subs.size) return;
@@ -4730,19 +4730,11 @@ function chList(hass, entity, cb) {
       if (l.subs.size || !l.unsub) return;
       l.unsub();
       l.unsub = null;
-      l.items = null;
+      l.data = null;
     }, 30000);
   };
 }
 
-const chJson = (s) => {
-  try {
-    const j = JSON.parse(s || '');
-    return j && typeof j === 'object' ? j : {};
-  } catch (e) {
-    return {};
-  }
-};
 const chSlug = (s) => String(s).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'chore';
 const chLabel = (c) => (c.size ? `${c.name} (${c.size})` : c.name);
 const chNum = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
@@ -4770,23 +4762,18 @@ function chPoints(c, people) {
 function chModel(hass, cfg) {
   const people = chPeople(hass, cfg);
   const me = people.find((p) => hass.user && p.user === hass.user.id) || people[0];
-  const cl = chLists[cfg.chores];
-  const ll = chLists[cfg.log];
-  const chores = ((cl && cl.items) || []).map((it, i) => {
-    const j = chJson(it.description);
-    return { uid: it.uid, key: j.k || it.uid, name: j.n || it.summary, size: j.s || '', group: j.g || 'Other', scores: j.sc || {}, by: j.by || null, at: j.at || null, j, order: i };
-  });
+  const d = chStore.data;
+  const chores = ((d && d.chores) || []).map((c, i) => ({ key: c.key, name: c.name, size: c.size || '', group: c.group || 'Other', scores: c.scores || {}, by: c.added_by || null, at: c.added_at || null, order: i }));
   const byKey = {};
   chores.forEach((c) => {
     c.pts = chPoints(c, people);
     byKey[c.key] = c;
   });
-  const log = ((ll && ll.items) || [])
-    .map((it) => {
-      const j = chJson(it.description);
-      const c = byKey[j.c];
-      const p = chNum(j.p);
-      return { uid: it.uid, k: j.k || null, chore: j.c || null, c, label: c ? chLabel(c) : j.n || String(it.summary || '').replace(/ · [^·]*$/, ''), group: c ? c.group : j.g || 'Other', who: j.w, t: Date.parse(j.t || '') || 0, by: j.by || null, pts: p !== null ? p : c ? c.pts : null };
+  const log = ((d && d.log) || [])
+    .map((e) => {
+      const c = byKey[e.chore];
+      const p = chNum(e.points);
+      return { uid: e.id, k: e.id, chore: e.chore || null, c, label: c ? chLabel(c) : e.label || e.chore, group: c ? c.group : e.group || 'Other', who: e.who, t: Date.parse(e.time || '') || 0, by: e.by || null, pts: p !== null ? p : c ? c.pts : null };
     })
     .filter((e) => e.who && e.t)
     .sort((a, b) => b.t - a.t);
@@ -4797,8 +4784,8 @@ function chModel(hass, cfg) {
     chores,
     byKey,
     log,
-    ready: !!(cl && cl.items && ll && ll.items),
-    error: (cl && cl.error) || (ll && ll.error) || null,
+    ready: !!d,
+    error: chStore.error,
     mine: chores.filter((c) => chNum(c.scores[me.key]) === null),
   };
 }
@@ -4838,32 +4825,16 @@ const chDot = (p) =>
     ? `<span class="av" style="width:28px;height:28px;font-size:12px;background:color-mix(in srgb, ${p.color} 18%, transparent);color:${p.color}">${esc(p.name.charAt(0))}</span>`
     : `<span class="av" style="width:28px;height:28px"></span>`;
 
-async function chAddLog(hass, cfg, m, chore, whoKey) {
-  const k = Math.random().toString(36).slice(2, 10);
+// The card picks the entry's id, so Undo works before the update has come back.
+async function chAddLog(hass, m, chore, whoKey) {
+  const id = Math.random().toString(36).slice(2, 12);
   const who = m.people.find((p) => p.key === whoKey) || m.me;
-  await hass.callService(
-    'todo',
-    'add_item',
-    { item: `${chLabel(chore)} · ${who.name}`, description: JSON.stringify({ v: 1, c: chore.key, n: chLabel(chore), g: chore.group, w: who.key, p: chore.pts, t: new Date().toISOString(), by: m.me.key, k }) },
-    { entity_id: cfg.log }
-  );
-  return k;
+  await hass.callService('chores', 'log_chore', { chore: chore.key, person: who.key, id });
+  return id;
 }
 
-// The new item reaches us through the subscription a moment after add_item: wait for it.
-async function chRemoveLogByK(hass, cfg, k) {
-  for (let i = 0; i < 20; i++) {
-    const it = ((chLists[cfg.log] && chLists[cfg.log].items) || []).find((x) => chJson(x.description).k === k);
-    if (it) return hass.callService('todo', 'remove_item', { item: it.uid }, { entity_id: cfg.log });
-    await new Promise((r) => setTimeout(r, 150));
-  }
-  throw new Error("couldn't find that entry");
-}
-
-function chSaveChore(hass, cfg, c, changes) {
-  const j = { ...c.j, v: 1, k: c.key, n: c.name, s: c.size, g: c.group, ...changes };
-  return hass.callService('todo', 'update_item', { item: c.uid, description: JSON.stringify(j) }, { entity_id: cfg.chores });
-}
+const chRemoveEntry = (hass, id) => hass.callService('chores', 'remove_entry', { id });
+const chSetScore = (hass, c, person, score) => hass.callService('chores', 'set_score', { chore: c.key, person, score });
 
 function chNotify(hass, person, title, message, path) {
   if (!person || !person.notify) return Promise.resolve();
@@ -4964,8 +4935,8 @@ const chIcon = (n) => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="cu
 
 class ChoresCard extends HTMLElement {
   setConfig(config) {
-    if (!config || !config.chores || !config.log || !Array.isArray(config.people) || config.people.length < 2)
-      throw new Error('chores-card: chores, log and at least two people are required');
+    if (!config || !Array.isArray(config.people) || config.people.length < 2)
+      throw new Error("chores-card: at least two people are required");
     this._cfg = { page: 'main', ...config };
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._q = this._q || '';
@@ -5011,7 +4982,7 @@ class ChoresCard extends HTMLElement {
   _subscribe() {
     (this._subs || []).forEach((u) => u());
     const f = () => this._render();
-    this._subs = [chList(this._hass, this._cfg.chores, f), chList(this._hass, this._cfg.log, f)];
+    this._subs = [chSubscribe(this._hass, f)];
   }
 
   _render(force) {
@@ -5021,7 +4992,7 @@ class ChoresCard extends HTMLElement {
     if (!this._who || !m.people.some((p) => p.key === this._who)) this._who = m.me.key;
     const page = this._cfg.page;
     let html;
-    if (m.error) html = `<ha-card><h2>Chores</h2><div class="sub">Couldn't read the chores lists: ${esc(m.error)}</div></ha-card>`;
+    if (m.error) html = `<ha-card><h2>Chores</h2><div class="sub">Couldn't reach the Chores integration: ${esc(m.error)}</div></ha-card>`;
     else if (!m.ready) html = `<ha-card><div class="sub">Loading chores…</div></ha-card>`;
     else if (page === 'history') return this._renderHistory(m, force);
     else html = page === 'all' ? this._allPage(m) : this._mainPage(m);
@@ -5087,15 +5058,15 @@ class ChoresCard extends HTMLElement {
         if (!ch) return;
         const who = this._who || m.me.key;
         window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
-        const k = await chAddLog(h, c, m, ch, who);
+        const k = await chAddLog(h, m, ch, who);
         this._flash(k, ch, who);
       } else if (a === 'undo') {
         if (this._toast && this._toast.k === d.k) this._toast = null;
         Object.keys(this._flashes).forEach((key) => this._flashes[key].k === d.k && delete this._flashes[key]);
         this._render(true);
-        await chRemoveLogByK(h, c, d.k);
+        await chRemoveEntry(h, d.k);
       } else if (a === 'remove') {
-        await h.callService('todo', 'remove_item', { item: d.uid }, { entity_id: c.log });
+        await chRemoveEntry(h, d.uid);
       } else if (a === 'go') navigate(chPath(c, d.to));
       else if (a === 'new') this._dialog('new');
       else if (a === 'score') this._dialog('score', { keys: d.key ? [d.key] : m.mine.map((x) => x.key) });
@@ -5452,7 +5423,7 @@ class ChoresDialog extends HTMLElement {
     this._onKey = (e) => e.key === 'Escape' && this.close();
     document.addEventListener('keydown', this._onKey);
     document.body.appendChild(this);
-    this._unsub = [chList(this._hass, card._cfg.chores, () => this._live()), chList(this._hass, card._cfg.log, () => this._live())];
+    this._unsub = [chSubscribe(this._hass, () => this._live())];
     this._render();
     const first = r.querySelector('input.tx');
     (first || r.querySelector('.x')).focus();
@@ -5625,15 +5596,14 @@ class ChoresDialog extends HTMLElement {
         if (m.chores.some((c) => chLabel(c).toLowerCase() === name.toLowerCase())) throw new Error(`there's already a chore called ${name}`);
         let key = chSlug(name);
         for (let n = 2; m.byKey[key]; n++) key = `${chSlug(name)}-${n}`;
-        const j = { v: 1, k: key, n: name, s: '', g: this._group, sc: { [m.me.key]: this._score }, by: m.me.key, at: new Date().toISOString() };
-        await h.callService('todo', 'add_item', { item: name, description: JSON.stringify(j) }, { entity_id: cfg.chores });
+        await h.callService('chores', 'add_chore', { name, group: this._group, key, scores: { [m.me.key]: this._score }, added_by: m.me.key });
         this._newKey = key;
         this._phase = 'done';
         chNotify(h, m.other, 'New chore', `${m.me.name} added “${name}” to ${this._group}. How hard is it for you, 1 to 10?`, `${chPath(cfg, 'all')}?score=${encodeURIComponent(key)}`);
       } else if (a === 'save') {
         const c = m.byKey[(this._o.keys || [])[this._i]];
         if (!c || !this._score) return;
-        await chSaveChore(h, cfg, c, { sc: { ...c.scores, [m.me.key]: this._score } });
+        await chSetScore(h, c, m.me.key, this._score);
         this._phase = 'done';
         const after = { ...c, scores: { ...c.scores, [m.me.key]: this._score } };
         const pts = chPoints(after, m.people);
@@ -5648,7 +5618,7 @@ class ChoresDialog extends HTMLElement {
       } else if (a === 'savescores') {
         for (const k of Object.keys(this._edits)) {
           const c = m.byKey[k];
-          if (c && this._edits[k] !== chNum(c.scores[m.me.key])) await chSaveChore(h, cfg, c, { sc: { ...c.scores, [m.me.key]: this._edits[k] } });
+          if (c && this._edits[k] !== chNum(c.scores[m.me.key])) await chSetScore(h, c, m.me.key, this._edits[k]);
         }
         this._edits = {};
       } else if (a === 'delete') {
@@ -5660,8 +5630,8 @@ class ChoresDialog extends HTMLElement {
           }, 4000);
         } else {
           const first = m.byKey[this._o.key];
-          const uids = m.chores.filter((c) => first && c.name === first.name && c.group === first.group).map((c) => c.uid);
-          if (uids.length) await h.callService('todo', 'remove_item', { item: uids }, { entity_id: cfg.chores });
+          const keys = m.chores.filter((c) => first && c.name === first.name && c.group === first.group).map((c) => c.key);
+          if (keys.length) await h.callService('chores', 'delete_chore', { chore: keys });
           return this.close();
         }
       } else if (a === 'remove') {
@@ -5672,7 +5642,7 @@ class ChoresDialog extends HTMLElement {
             if (this.isConnected) this._render();
           }, 4000);
         } else {
-          await h.callService('todo', 'remove_item', { item: this._o.uid }, { entity_id: cfg.log });
+          await chRemoveEntry(h, this._o.uid);
           return this.close();
         }
       }

@@ -227,13 +227,11 @@ At rest the status line shows the hint. With `show_last: true` it shows the most
 
 ## Chores card
 
-Log who's done which chore. Every chore has a difficulty score from 1 to 10 from each person, and logging it gives that person the scores added together as points. Nothing is scheduled or assigned: it only records who did what.
+Log who's done which chore. It needs the [Chores integration](https://github.com/MStachowicz/ha-chores), which stores the chores and the log in Home Assistant. Every chore has a difficulty score from 1 to 10 from each person, and logging it gives that person the scores added together as points. Nothing is scheduled or assigned: it only records who did what.
 
 ```yaml
 type: custom:chores-card
 page: main                            # main, all or history (one card per page, e.g. a view and two subviews)
-chores: todo.chores                   # a Local To-do list: one item per chore
-log: todo.chores_log                  # a Local To-do list: one item per time a chore was done
 people:
   - person: person.michal
     color: '#6fa8ff'                  # optional
@@ -252,7 +250,7 @@ groups: [Kitchen, Cleaning, Laundry, Pets, Errands]  # optional: the order of gr
 
 A new chore is scored by whoever adds it; it gets points once everyone has scored it, and each score stays hidden from the others until then. It can be logged before that: those entries get their points once it's scored. Changing a score later doesn't change points already logged.
 
-The chore and log items keep their data as JSON in the item's description, so don't edit them in the To-do panel. A chore added there by name alone shows up as a new chore waiting for everyone's score.
+The integration's people should be the same as the card's: it adds up the points from their scores.
 
 ## Licence
 
