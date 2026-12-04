@@ -1,18 +1,24 @@
-# Heating Cards
+# Hearth
 
-Lovelace cards for a **schedule-first** heating and hot water setup in Home Assistant.
+A Home Assistant integration for running a home: dashboard cards for heating and hot water, security, quick actions and chores, plus the chores log behind them. It started as Heating Cards.
+
+Installing it loads every card on every dashboard by itself, so there's no dashboard resource to add, and it keeps the chores in Home Assistant's own storage (`.storage/hearth.chores`), which is included in backups.
+
+## Install
+
+Settings → Marketplace → Add from link → `https://github.com/MStachowicz/ha-hearth`, then restart Home Assistant and add **Hearth** under Settings → Devices & services. It asks who shares the chores (people from Settings → People); change them later from its Configure button. Updates show on Home Assistant's Updates list, and need a restart.
+
+If you used Heating Cards from a dashboard resource (e.g. jsDelivr), remove that resource once Hearth is installed. The card types are unchanged, so dashboards keep working.
+
+## Heating
 
 - **`custom:heating-thermostat-card`**: a thermostat dial showing the target, room temperature and humidity. Dragging the dial (or −/+) changes the thermostat. If an override timer is running, the card turns amber and shows a countdown with −30 min, +30 min and *Back to schedule*. Below the dial: what the schedule is doing, and today's schedule as a bar that opens the editor.
 - **`custom:heating-schedule-card`**: a timeline editor for a built-in **Schedule** helper whose blocks carry `data: {temperature: …}`. Modes: Every day / Weekdays + weekend / Each day. Drag the white handles to change times in 15-minute steps; tap a period to set its temperature.
 
-The cards don't contain the heating logic. They expect automations that:
+The heating cards don't contain the heating logic. They expect automations that:
 
 1. apply the active schedule block's `temperature` to the thermostat (and turn it off outside blocks), and
 2. start the override timer when the thermostat is changed by hand, and go back to the schedule when the timer finishes.
-
-## Install
-
-Add this repository as a custom dashboard (plugin) repository, or copy `dist/ha-heating-cards.js` to `/config/www/` and add it as a JavaScript module resource.
 
 ## Thermostat card
 
@@ -227,7 +233,7 @@ At rest the status line shows the hint. With `show_last: true` it shows the most
 
 ## Chores card
 
-Log who's done which chore. It needs the [Chores integration](https://github.com/MStachowicz/ha-chores), which stores the chores and the log in Home Assistant. Every chore has a difficulty score from 1 to 10 from each person, and logging it gives that person the scores added together as points. Nothing is scheduled or assigned: it only records who did what.
+Log who's done which chore. Hearth stores the chores and the log. Every chore has a difficulty score from 1 to 10 from each person, and logging it gives that person the scores added together as points. Nothing is scheduled or assigned: it only records who did what.
 
 ```yaml
 type: custom:chores-card
@@ -250,7 +256,33 @@ groups: [Kitchen, Cleaning, Laundry, Pets, Errands]  # optional: the order of gr
 
 A new chore is scored by whoever adds it; it gets points once everyone has scored it, and each score stays hidden from the others until then. It can be logged before that: those entries get their points once it's scored. Changing a score later doesn't change points already logged.
 
-The integration's people should be the same as the card's: it adds up the points from their scores.
+Hearth's people (its Configure button) should be the same as the card's: it adds up the points from their scores.
+
+### Chores actions
+
+Any signed-in user can use these. Where `person` is left out, it's whoever is calling (their login's person).
+
+| Action | Fields |
+|---|---|
+| `hearth.log_chore` | `chore` (key), `person`, `time` (default now), `id` (for undo; made up if left out). Returns the entry. |
+| `hearth.remove_entry` | `id` |
+| `hearth.add_chore` | `name`, `size`, `group`, `scores` (e.g. `{michal: 6}`), `key` (made from name and size if left out), `added_by`, `added_at` |
+| `hearth.update_chore` | `chore`, `name`, `size`, `group` |
+| `hearth.set_score` | `chore`, `person`, `score` (1 to 10) |
+| `hearth.delete_chore` | `chore` (one key or a list). Entries already logged stay in the log. |
+
+For example, from an NFC tag or an automation:
+
+```yaml
+action: hearth.log_chore
+data:
+  chore: kicia-litter-box
+  person: darya
+```
+
+Sensors, for each person: **`sensor.chores_<person>_points`** (all-time points, with long-term statistics) and **`sensor.chores_<person>_points_last_7_days`**.
+
+The websocket command `{"type": "hearth/chores/subscribe"}` sends everything straight away and again after every change: `people`, `chores` (`key`, `name`, `size`, `group`, `scores`, `added_by`, `added_at`) and `log` (`id`, `chore`, `label`, `group`, `who`, `points`, `time`, `by`). A log entry keeps the points the chore had when it was logged, or `null` if it wasn't scored by everyone yet (then its current points count).
 
 ## Licence
 

@@ -1,0 +1,254 @@
+"""The chores and the log of who did them, for the Chores card.
+
+Everything lives in one file in Home Assistant's .storage folder, so it is kept
+for good and included in backups:
+
+  chores  one record per chore (a chore in sizes is one record per size)
+          {key, name, size, group, scores: {person: 1-10}, added_by, added_at}
+  log     one record per time a chore was done
+          {id, chore, label, group, who, points, time, by}
+
+A chore's points are the sum of every person's score, once all of them have
+scored it. A log entry keeps the points the chore had when it was logged, or
+null if it wasn't fully scored yet (the card then shows the current points).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import datetime, timedelta
+import secrets
+from typing import Any
+
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ServiceValidationError
+from homeassistant.helpers.storage import Store
+from homeassistant.util import dt as dt_util, slugify
+
+from .const import DEFAULT_GROUP, STORAGE_KEY, STORAGE_VERSION
+
+
+def chore_label(chore: dict[str, Any]) -> str:
+    """Name with the size in brackets, e.g. "Hoovering (small)"."""
+    return f"{chore['name']} ({chore['size']})" if chore.get("size") else chore["name"]
+
+
+def person_for_user(hass: HomeAssistant, user_id: str | None) -> str | None:
+    """The person key (object id of person.x) linked to a Home Assistant user."""
+    if not user_id:
+        return None
+    for state in hass.states.async_all("person"):
+        if state.attributes.get("user_id") == user_id:
+            return state.object_id
+    return None
+
+
+class ChoresData:
+    """The chores, the log, and the people who share them."""
+
+    def __init__(self, hass: HomeAssistant, people: list[str]) -> None:
+        self.hass = hass
+        self.people = people
+        self.chores: dict[str, dict[str, Any]] = {}
+        self.log: list[dict[str, Any]] = []
+        self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
+        self._listeners: list[Callable[[], None]] = []
+
+    async def async_load(self) -> None:
+        data = await self._store.async_load() or {}
+        self.chores = {c["key"]: c for c in data.get("chores", [])}
+        self.log = list(data.get("log", []))
+
+    async def async_save_now(self) -> None:
+        await self._store.async_save(self._to_store())
+
+    def _to_store(self) -> dict[str, Any]:
+        return {"chores": list(self.chores.values()), "log": self.log}
+
+    @callback
+    def async_listen(self, listener: Callable[[], None]) -> Callable[[], None]:
+        self._listeners.append(listener)
+
+        @callback
+        def remove() -> None:
+            if listener in self._listeners:
+                self._listeners.remove(listener)
+
+        return remove
+
+    @callback
+    def _changed(self) -> None:
+        self._store.async_delay_save(self._to_store, 1)
+        for listener in list(self._listeners):
+            listener()
+
+    @callback
+    def snapshot(self) -> dict[str, Any]:
+        return {"people": self.people, "chores": list(self.chores.values()), "log": self.log}
+
+    # ---- reading -------------------------------------------------------------
+
+    def chore_points(self, chore: dict[str, Any]) -> int | None:
+        scores = [chore.get("scores", {}).get(p) for p in self.people]
+        if not self.people or not all(isinstance(s, (int, float)) and s > 0 for s in scores):
+            return None
+        return int(sum(scores))
+
+    def entry_points(self, entry: dict[str, Any]) -> int:
+        if entry.get("points") is not None:
+            return int(entry["points"])
+        chore = self.chores.get(entry.get("chore"))
+        return (self.chore_points(chore) if chore else None) or 0
+
+    def points_for(self, person: str, since: datetime | None = None) -> int:
+        total = 0
+        for entry in self.log:
+            if entry.get("who") != person:
+                continue
+            if since is not None:
+                when = dt_util.parse_datetime(entry.get("time", ""))
+                if when is None or when < since:
+                    continue
+            total += self.entry_points(entry)
+        return total
+
+    def count_for(self, person: str) -> int:
+        return sum(1 for e in self.log if e.get("who") == person)
+
+    # ---- checks --------------------------------------------------------------
+
+    def _chore(self, key: str) -> dict[str, Any]:
+        chore = self.chores.get(key)
+        if chore is None:
+            raise ServiceValidationError(f"There's no chore with the key {key!r}")
+        return chore
+
+    def _person(self, person: str | None) -> str:
+        if person and person.startswith("person."):
+            person = person.split(".", 1)[1]
+        if person not in self.people:
+            raise ServiceValidationError(
+                f"{person!r} isn't one of the people sharing the chores ({', '.join(self.people)})"
+            )
+        return person
+
+    # ---- changes -------------------------------------------------------------
+
+    @callback
+    def add_chore(
+        self,
+        name: str,
+        size: str = "",
+        group: str = DEFAULT_GROUP,
+        scores: dict[str, int] | None = None,
+        key: str | None = None,
+        added_by: str | None = None,
+        added_at: datetime | None = None,
+    ) -> dict[str, Any]:
+        name = " ".join(name.split())
+        size = " ".join((size or "").split())
+        if not name:
+            raise ServiceValidationError("A chore needs a name")
+        label = chore_label({"name": name, "size": size}).lower()
+        if any(chore_label(c).lower() == label for c in self.chores.values()):
+            raise ServiceValidationError(f"There's already a chore called {chore_label({'name': name, 'size': size})}")
+        if key:
+            key = slugify(key).replace("_", "-")
+            if key in self.chores:
+                raise ServiceValidationError(f"The key {key!r} is already used")
+        else:
+            base = slugify(f"{name} {size}").replace("_", "-") or "chore"
+            key, n = base, 2
+            while key in self.chores:
+                key, n = f"{base}-{n}", n + 1
+        chore = {
+            "key": key,
+            "name": name,
+            "size": size,
+            "group": " ".join((group or "").split()) or DEFAULT_GROUP,
+            "scores": {self._person(p): int(s) for p, s in (scores or {}).items()},
+            "added_by": added_by,
+            "added_at": (added_at or dt_util.utcnow()).isoformat(),
+        }
+        self.chores[key] = chore
+        self._changed()
+        return chore
+
+    @callback
+    def update_chore(self, key: str, name: str | None = None, size: str | None = None, group: str | None = None) -> dict[str, Any]:
+        chore = self._chore(key)
+        new = {**chore}
+        if name is not None:
+            new["name"] = " ".join(name.split()) or chore["name"]
+        if size is not None:
+            new["size"] = " ".join(size.split())
+        if group is not None:
+            new["group"] = " ".join(group.split()) or DEFAULT_GROUP
+        label = chore_label(new).lower()
+        if any(k != key and chore_label(c).lower() == label for k, c in self.chores.items()):
+            raise ServiceValidationError(f"There's already a chore called {chore_label(new)}")
+        self.chores[key] = new
+        self._changed()
+        return new
+
+    @callback
+    def set_score(self, key: str, person: str, score: int | None) -> dict[str, Any]:
+        chore = self._chore(key)
+        person = self._person(person)
+        scores = dict(chore.get("scores", {}))
+        if score is None:
+            scores.pop(person, None)
+        else:
+            scores[person] = int(score)
+        self.chores[key] = {**chore, "scores": scores}
+        self._changed()
+        return self.chores[key]
+
+    @callback
+    def delete_chores(self, keys: list[str]) -> None:
+        for key in keys:
+            self._chore(key)
+        for key in keys:
+            self.chores.pop(key, None)
+        self._changed()
+
+    @callback
+    def log_chore(
+        self,
+        key: str,
+        who: str,
+        by: str | None = None,
+        when: datetime | None = None,
+        entry_id: str | None = None,
+    ) -> dict[str, Any]:
+        chore = self._chore(key)
+        who = self._person(who)
+        if entry_id and any(e["id"] == entry_id for e in self.log):
+            raise ServiceValidationError(f"There's already an entry with the id {entry_id!r}")
+        when = when or dt_util.utcnow()
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt_util.get_default_time_zone())
+        if when > dt_util.utcnow() + timedelta(minutes=5):
+            raise ServiceValidationError("A chore can't be logged in the future")
+        entry = {
+            "id": entry_id or secrets.token_hex(5),
+            "chore": key,
+            "label": chore_label(chore),
+            "group": chore["group"],
+            "who": who,
+            "points": self.chore_points(chore),
+            "time": dt_util.as_utc(when).isoformat(),
+            "by": by,
+        }
+        self.log.append(entry)
+        self._changed()
+        return entry
+
+    @callback
+    def remove_entry(self, entry_id: str) -> None:
+        for i, entry in enumerate(self.log):
+            if entry["id"] == entry_id:
+                del self.log[i]
+                self._changed()
+                return
+        raise ServiceValidationError(f"There's no entry with the id {entry_id!r}")

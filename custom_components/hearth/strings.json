@@ -1,0 +1,77 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Hearth",
+        "description": "Who shares the chores? (For the Chores card.) Each of them scores every chore from 1 to 10, and a chore's points are the sum of their scores.",
+        "data": { "people": "People" }
+      }
+    },
+    "error": { "no_people": "Pick at least one person." },
+    "abort": { "single_instance_allowed": "Hearth is already set up." }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Hearth",
+        "description": "Who shares the chores? Changing this reloads Hearth.",
+        "data": { "people": "People" }
+      }
+    },
+    "error": { "no_people": "Pick at least one person." }
+  },
+  "services": {
+    "log_chore": {
+      "name": "Log a chore",
+      "description": "Records that someone did a chore.",
+      "fields": {
+        "chore": { "name": "Chore", "description": "The chore's key, e.g. cook-meal." },
+        "person": { "name": "Person", "description": "Who did it, e.g. michal. Leave out to use whoever is calling." },
+        "time": { "name": "Time", "description": "When it was done. Leave out for now." },
+        "id": { "name": "Id", "description": "An id for the entry, so it can be undone. Made up if left out." }
+      }
+    },
+    "remove_entry": {
+      "name": "Remove an entry",
+      "description": "Removes one entry from the log.",
+      "fields": { "id": { "name": "Id", "description": "The entry's id." } }
+    },
+    "add_chore": {
+      "name": "Add a chore",
+      "description": "Adds a chore. It gets points once everyone has scored it.",
+      "fields": {
+        "name": { "name": "Name", "description": "The chore's name." },
+        "size": { "name": "Size", "description": "For a chore in sizes, e.g. small or large." },
+        "group": { "name": "Group", "description": "e.g. Kitchen, Cleaning, Laundry, Pets, Errands." },
+        "scores": { "name": "Scores", "description": "Scores from 1 to 10 by person, e.g. {\"michal\": 6}." },
+        "key": { "name": "Key", "description": "Made from the name and size if left out." },
+        "added_by": { "name": "Added by", "description": "Who added it. Leave out to use whoever is calling." },
+        "added_at": { "name": "Added at", "description": "When it was added. Leave out for now." }
+      }
+    },
+    "update_chore": {
+      "name": "Change a chore",
+      "description": "Changes a chore's name, size or group.",
+      "fields": {
+        "chore": { "name": "Chore", "description": "The chore's key." },
+        "name": { "name": "Name", "description": "The new name." },
+        "size": { "name": "Size", "description": "The new size." },
+        "group": { "name": "Group", "description": "The new group." }
+      }
+    },
+    "set_score": {
+      "name": "Score a chore",
+      "description": "Sets one person's score for a chore.",
+      "fields": {
+        "chore": { "name": "Chore", "description": "The chore's key." },
+        "person": { "name": "Person", "description": "Whose score. Leave out to use whoever is calling." },
+        "score": { "name": "Score", "description": "From 1 (easy) to 10 (hard)." }
+      }
+    },
+    "delete_chore": {
+      "name": "Delete a chore",
+      "description": "Deletes chores. Entries already logged for them stay in the log.",
+      "fields": { "chore": { "name": "Chores", "description": "The keys of the chores to delete." } }
+    }
+  }
+}

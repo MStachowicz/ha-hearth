@@ -1,0 +1,94 @@
+log_chore:
+  fields:
+    chore:
+      required: true
+      example: cook-meal
+      selector:
+        text:
+    person:
+      example: michal
+      selector:
+        text:
+    time:
+      selector:
+        datetime:
+    id:
+      selector:
+        text:
+
+remove_entry:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+
+add_chore:
+  fields:
+    name:
+      required: true
+      example: Ironing
+      selector:
+        text:
+    size:
+      example: small
+      selector:
+        text:
+    group:
+      example: Laundry
+      selector:
+        text:
+    scores:
+      example: '{"michal": 6, "darya": 5}'
+      selector:
+        object:
+    key:
+      selector:
+        text:
+    added_by:
+      selector:
+        text:
+    added_at:
+      selector:
+        datetime:
+
+update_chore:
+  fields:
+    chore:
+      required: true
+      selector:
+        text:
+    name:
+      selector:
+        text:
+    size:
+      selector:
+        text:
+    group:
+      selector:
+        text:
+
+set_score:
+  fields:
+    chore:
+      required: true
+      selector:
+        text:
+    person:
+      selector:
+        text:
+    score:
+      required: true
+      selector:
+        number:
+          min: 1
+          max: 10
+          mode: box
+
+delete_chore:
+  fields:
+    chore:
+      required: true
+      selector:
+        text:
+          multiple: true

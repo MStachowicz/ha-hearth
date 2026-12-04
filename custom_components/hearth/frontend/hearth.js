@@ -1,5 +1,5 @@
 /*
- * Heating Cards for Home Assistant
+ * Hearth for Home Assistant: dashboard cards
  *
  *   custom:heating-thermostat-card  A schedule-first thermostat dial. Dragging the
  *                                   dial starts a temporary override (shown with a
@@ -17,7 +17,7 @@
  *   custom:security-tile            Home view tile: hold to arm Night or disarm, tap in an alarm.
  *   custom:security-badge           Security state badge.
  *   custom:chores-card              Chores: who did what, points from both people's scores
- *                                   (page: main, all or history), stored by the Chores integration.
+ *                                   (page: main, all or history), stored by the Hearth integration.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
  *
@@ -30,7 +30,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.14.0';
+const HC_VERSION = '0.15.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -4679,12 +4679,12 @@ if (!window.customBadges.some((b) => b.type === 'security-badge')) {
 /* ======================================================================
  * Chores: who's done what, with points from both people's scores
  *
- * The data lives in the Chores integration (github.com/MStachowicz/ha-chores),
+ * The data lives in this integration (custom_components/hearth),
  * which keeps it in Home Assistant's own storage. The card subscribes to
- * chores/subscribe, which sends everything again after each change:
+ * hearth/chores/subscribe, which sends everything again after each change:
  *   chores  [{key, name, size, group, scores: {michal: 3, darya: 4}, added_by, added_at}]
  *   log     [{id, chore, label, group, who, points (null until scored), time, by}]
- * and writes with the chores.* actions (log_chore, remove_entry, add_chore,
+ * and writes with the hearth.* actions (log_chore, remove_entry, add_chore,
  * set_score, delete_chore). Points for a chore are the sum of everyone's scores,
  * once all have scored it.
  * ==================================================================== */
@@ -4695,41 +4695,63 @@ const CH_UNDO_MS = 15 * 60000;
 const CH_DAY = 864e5;
 
 // One live subscription, shared by every chores card and dialog.
-const chStore = { data: null, subs: new Set(), unsub: null, starting: false, error: null };
+const chUnsub = (u) => {
+  try {
+    Promise.resolve(u()).catch(() => {});
+  } catch (e) {}
+};
+const chStore = { data: null, subs: new Set(), unsub: null, starting: false, error: null, gen: 0 };
+function chStart(hass) {
+  const l = chStore;
+  const gen = ++l.gen;
+  l.starting = true;
+  // If nothing has come back in 8 s (e.g. the page was reconnecting when it asked), ask again.
+  clearTimeout(l.watch);
+  l.watch = setTimeout(() => {
+    if (gen !== l.gen || l.data || !l.subs.size) return;
+    if (l.unsub) chUnsub(l.unsub);
+    l.unsub = null;
+    chStart(l.hass || hass);
+  }, 8000);
+  hass.connection
+    .subscribeMessage(
+      (msg) => {
+        if (gen !== l.gen) return;
+        l.data = { chores: msg.chores || [], log: msg.log || [] };
+        l.error = null;
+        l.subs.forEach((f) => f());
+      },
+      { type: 'hearth/chores/subscribe' }
+    )
+    .then((u) => {
+      if (gen !== l.gen) return chUnsub(u);
+      l.unsub = u;
+      l.starting = false;
+    })
+    .catch((e) => {
+      if (gen !== l.gen) return;
+      l.starting = false;
+      l.error = (e && e.message) || String(e);
+      l.subs.forEach((f) => f());
+    });
+}
 function chSubscribe(hass, cb) {
   const l = chStore;
+  l.hass = hass;
   clearTimeout(l.idle);
   l.subs.add(cb);
-  if (!l.unsub && !l.starting) {
-    l.starting = true;
-    hass.connection
-      .subscribeMessage(
-        (msg) => {
-          l.data = { chores: msg.chores || [], log: msg.log || [] };
-          l.error = null;
-          l.subs.forEach((f) => f());
-        },
-        { type: 'chores/subscribe' }
-      )
-      .then((u) => {
-        l.unsub = u;
-        l.starting = false;
-      })
-      .catch((e) => {
-        l.starting = false;
-        l.error = (e && e.message) || String(e);
-        l.subs.forEach((f) => f());
-      });
-  }
+  if (!l.unsub && !l.starting) chStart(hass);
   if (l.data) setTimeout(cb);
   return () => {
     l.subs.delete(cb);
     if (l.subs.size) return;
     // Moving between the Chores pages drops and picks up a card: keep it for a bit.
     l.idle = setTimeout(() => {
-      if (l.subs.size || !l.unsub) return;
-      l.unsub();
+      if (l.subs.size || (!l.unsub && !l.starting)) return;
+      l.gen++; // drops a subscription still on its way
+      if (l.unsub) chUnsub(l.unsub);
       l.unsub = null;
+      l.starting = false;
       l.data = null;
     }, 30000);
   };
@@ -4829,12 +4851,12 @@ const chDot = (p) =>
 async function chAddLog(hass, m, chore, whoKey) {
   const id = Math.random().toString(36).slice(2, 12);
   const who = m.people.find((p) => p.key === whoKey) || m.me;
-  await hass.callService('chores', 'log_chore', { chore: chore.key, person: who.key, id });
+  await hass.callService('hearth', 'log_chore', { chore: chore.key, person: who.key, id });
   return id;
 }
 
-const chRemoveEntry = (hass, id) => hass.callService('chores', 'remove_entry', { id });
-const chSetScore = (hass, c, person, score) => hass.callService('chores', 'set_score', { chore: c.key, person, score });
+const chRemoveEntry = (hass, id) => hass.callService('hearth', 'remove_entry', { id });
+const chSetScore = (hass, c, person, score) => hass.callService('hearth', 'set_score', { chore: c.key, person, score });
 
 function chNotify(hass, person, title, message, path) {
   if (!person || !person.notify) return Promise.resolve();
@@ -4992,7 +5014,7 @@ class ChoresCard extends HTMLElement {
     if (!this._who || !m.people.some((p) => p.key === this._who)) this._who = m.me.key;
     const page = this._cfg.page;
     let html;
-    if (m.error) html = `<ha-card><h2>Chores</h2><div class="sub">Couldn't reach the Chores integration: ${esc(m.error)}</div></ha-card>`;
+    if (m.error) html = `<ha-card><h2>Chores</h2><div class="sub">Couldn't reach Hearth: ${esc(m.error)}</div></ha-card>`;
     else if (!m.ready) html = `<ha-card><div class="sub">Loading chores…</div></ha-card>`;
     else if (page === 'history') return this._renderHistory(m, force);
     else html = page === 'all' ? this._allPage(m) : this._mainPage(m);
@@ -5596,7 +5618,7 @@ class ChoresDialog extends HTMLElement {
         if (m.chores.some((c) => chLabel(c).toLowerCase() === name.toLowerCase())) throw new Error(`there's already a chore called ${name}`);
         let key = chSlug(name);
         for (let n = 2; m.byKey[key]; n++) key = `${chSlug(name)}-${n}`;
-        await h.callService('chores', 'add_chore', { name, group: this._group, key, scores: { [m.me.key]: this._score }, added_by: m.me.key });
+        await h.callService('hearth', 'add_chore', { name, group: this._group, key, scores: { [m.me.key]: this._score }, added_by: m.me.key });
         this._newKey = key;
         this._phase = 'done';
         chNotify(h, m.other, 'New chore', `${m.me.name} added “${name}” to ${this._group}. How hard is it for you, 1 to 10?`, `${chPath(cfg, 'all')}?score=${encodeURIComponent(key)}`);
@@ -5631,7 +5653,7 @@ class ChoresDialog extends HTMLElement {
         } else {
           const first = m.byKey[this._o.key];
           const keys = m.chores.filter((c) => first && c.name === first.name && c.group === first.group).map((c) => c.key);
-          if (keys.length) await h.callService('chores', 'delete_chore', { chore: keys });
+          if (keys.length) await h.callService('hearth', 'delete_chore', { chore: keys });
           return this.close();
         }
       } else if (a === 'remove') {
@@ -5696,4 +5718,4 @@ if (!window.customCards.some((c) => c.type === 'heating-hot-water-card')) {
   });
 }
 
-console.info(`%c HEATING-CARDS %c ${HC_VERSION} `, 'background:#ff8100;color:#1c1d20;font-weight:600', 'background:#333;color:#fff');
+console.info(`%c HEARTH %c ${HC_VERSION} `, 'background:#ff8100;color:#1c1d20;font-weight:600', 'background:#333;color:#fff');
