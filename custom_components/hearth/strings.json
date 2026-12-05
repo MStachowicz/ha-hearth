@@ -72,6 +72,22 @@
       "name": "Delete a chore",
       "description": "Deletes chores. Entries already logged for them stay in the log.",
       "fields": { "chore": { "name": "Chores", "description": "The keys of the chores to delete." } }
+    },
+    "add_search_word": {
+      "name": "Add a search word",
+      "description": "Searching the chores for the word also finds chores with another word, e.g. dog finds Marcy.",
+      "fields": {
+        "word": { "name": "Word", "description": "The word you might search for, e.g. dog." },
+        "finds": { "name": "Finds", "description": "The word in the chores it should find, e.g. Marcy." }
+      }
+    },
+    "remove_search_word": {
+      "name": "Remove a search word",
+      "description": "Removes a search word.",
+      "fields": {
+        "word": { "name": "Word", "description": "The search word, e.g. dog." },
+        "finds": { "name": "Finds", "description": "Only the one that finds this word. Leave out to remove every one for that search word." }
+      }
     }
   }
 }

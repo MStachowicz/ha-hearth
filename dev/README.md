@@ -10,7 +10,15 @@ A page that imitates Home Assistant in the browser, with sample chores kept in m
 node dev/fake-ha/serve.js        # then open http://127.0.0.1:8765/
 ```
 
-Main / All / History switch pages, and Switch user changes between Michal and Darya. Actions the card calls are printed in the browser console.
+Main / All / History switch pages, and Switch user changes between Michal and Darya. Actions the card calls are printed in the browser console. Add `?set=house` for the house's 30 real chores instead of the short sample.
+
+## The search (no browser)
+
+```sh
+node dev/test-search.mjs
+```
+
+Checks what typical searches find (search words, spelling slips, ranking), then tries a few thousand generated searches and checks the highlighting never breaks the chore's name.
 
 ## The test Home Assistant (everything, including the Python part)
 

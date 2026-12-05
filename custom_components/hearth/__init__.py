@@ -63,6 +63,8 @@ SCHEMA_SCORE = vol.Schema(
     }
 )
 SCHEMA_DELETE = vol.Schema({vol.Required("chore"): vol.All(cv.ensure_list, [cv.string])})
+SCHEMA_WORD_ADD = vol.Schema({vol.Required("word"): cv.string, vol.Required("finds"): cv.string})
+SCHEMA_WORD_REMOVE = vol.Schema({vol.Required("word"): cv.string, vol.Optional("finds"): cv.string})
 
 
 def _data(hass: HomeAssistant) -> ChoresData:
@@ -137,6 +139,14 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     def delete_chore(call: ServiceCall) -> None:
         _data(hass).delete_chores(call.data["chore"])
 
+    @callback
+    def add_search_word(call: ServiceCall) -> None:
+        _data(hass).add_search_word(call.data["word"], call.data["finds"])
+
+    @callback
+    def remove_search_word(call: ServiceCall) -> None:
+        _data(hass).remove_search_word(call.data["word"], call.data.get("finds"))
+
     opt = SupportsResponse.OPTIONAL
     hass.services.async_register(DOMAIN, "log_chore", log_chore, SCHEMA_LOG, opt)
     hass.services.async_register(DOMAIN, "remove_entry", remove_entry, SCHEMA_REMOVE)
@@ -144,6 +154,8 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     hass.services.async_register(DOMAIN, "update_chore", update_chore, SCHEMA_UPDATE, opt)
     hass.services.async_register(DOMAIN, "set_score", set_score, SCHEMA_SCORE, opt)
     hass.services.async_register(DOMAIN, "delete_chore", delete_chore, SCHEMA_DELETE)
+    hass.services.async_register(DOMAIN, "add_search_word", add_search_word, SCHEMA_WORD_ADD)
+    hass.services.async_register(DOMAIN, "remove_search_word", remove_search_word, SCHEMA_WORD_REMOVE)
     websocket_api.async_register_command(hass, ws_subscribe)
     return True
 

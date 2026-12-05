@@ -7,10 +7,14 @@ for good and included in backups:
           {key, name, size, group, scores: {person: 1-10}, added_by, added_at}
   log     one record per time a chore was done
           {id, chore, label, group, who, points, time, by}
+  words   search words: searching for "word" also finds chores with "finds"
+          {word, finds}, e.g. dog -> Marcy
 
 A chore's points are the sum of every person's score, once all of them have
 scored it. A log entry keeps the points the chore had when it was logged, or
-null if it wasn't fully scored yet (the card then shows the current points).
+null if it wasn't fully scored yet. When the chore gets its last score, those
+entries are given the points it has then, so a later change of score doesn't
+change them.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util, slugify
 
-from .const import DEFAULT_GROUP, STORAGE_KEY, STORAGE_VERSION
+from .const import DEFAULT_GROUP, DEFAULT_WORDS, STORAGE_KEY, STORAGE_VERSION
 
 
 def chore_label(chore: dict[str, Any]) -> str:
@@ -51,6 +55,7 @@ class ChoresData:
         self.people = people
         self.chores: dict[str, dict[str, Any]] = {}
         self.log: list[dict[str, Any]] = []
+        self.words: list[dict[str, str]] = []
         self._store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
         self._listeners: list[Callable[[], None]] = []
 
@@ -58,12 +63,17 @@ class ChoresData:
         data = await self._store.async_load() or {}
         self.chores = {c["key"]: c for c in data.get("chores", [])}
         self.log = list(data.get("log", []))
+        # Starter search words the first time; after that, whatever was kept (even none).
+        if "words" in data:
+            self.words = [w for w in data["words"] if w.get("word") and w.get("finds")]
+        else:
+            self.words = [{"word": w, "finds": f} for w, f in DEFAULT_WORDS]
 
     async def async_save_now(self) -> None:
         await self._store.async_save(self._to_store())
 
     def _to_store(self) -> dict[str, Any]:
-        return {"chores": list(self.chores.values()), "log": self.log}
+        return {"chores": list(self.chores.values()), "log": self.log, "words": self.words}
 
     @callback
     def async_listen(self, listener: Callable[[], None]) -> Callable[[], None]:
@@ -84,7 +94,7 @@ class ChoresData:
 
     @callback
     def snapshot(self) -> dict[str, Any]:
-        return {"people": self.people, "chores": list(self.chores.values()), "log": self.log}
+        return {"people": self.people, "chores": list(self.chores.values()), "log": self.log, "words": self.words}
 
     # ---- reading -------------------------------------------------------------
 
@@ -200,9 +210,15 @@ class ChoresData:
             scores.pop(person, None)
         else:
             scores[person] = int(score)
-        self.chores[key] = {**chore, "scores": scores}
+        self.chores[key] = new = {**chore, "scores": scores}
+        # Entries logged while it was waiting for scores keep the points it gets now.
+        points = self.chore_points(new)
+        if points is not None:
+            for i, entry in enumerate(self.log):
+                if entry.get("chore") == key and entry.get("points") is None:
+                    self.log[i] = {**entry, "points": points}
         self._changed()
-        return self.chores[key]
+        return new
 
     @callback
     def delete_chores(self, keys: list[str]) -> None:
@@ -252,3 +268,42 @@ class ChoresData:
                 self._changed()
                 return
         raise ServiceValidationError(f"There's no entry with the id {entry_id!r}")
+
+    # ---- search words --------------------------------------------------------
+
+    @staticmethod
+    def _one_word(value: str, what: str) -> str:
+        value = " ".join((value or "").split())
+        if not value:
+            raise ServiceValidationError(f"The {what} can't be empty")
+        if " " in value:
+            raise ServiceValidationError(f"The {what} has to be one word: {value!r}")
+        if len(value) > 30:
+            raise ServiceValidationError(f"The {what} is too long (30 letters at most)")
+        return value
+
+    @callback
+    def add_search_word(self, word: str, finds: str) -> dict[str, str]:
+        word = self._one_word(word, "search word")
+        finds = self._one_word(finds, "word it finds")
+        if word.lower() == finds.lower():
+            raise ServiceValidationError("A search word can't find itself")
+        if any(w["word"].lower() == word.lower() and w["finds"].lower() == finds.lower() for w in self.words):
+            raise ServiceValidationError(f"{word} already finds {finds}")
+        item = {"word": word, "finds": finds}
+        self.words = [*self.words, item]
+        self._changed()
+        return item
+
+    @callback
+    def remove_search_word(self, word: str, finds: str | None = None) -> None:
+        word = word.strip().lower()
+        keep = [
+            w
+            for w in self.words
+            if not (w["word"].lower() == word and (finds is None or w["finds"].lower() == finds.strip().lower()))
+        ]
+        if len(keep) == len(self.words):
+            raise ServiceValidationError(f"There's no search word {word!r}" + (f" for {finds!r}" if finds else ""))
+        self.words = keep
+        self._changed()

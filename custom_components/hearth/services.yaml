@@ -92,3 +92,28 @@ delete_chore:
       selector:
         text:
           multiple: true
+
+add_search_word:
+  fields:
+    word:
+      required: true
+      example: dog
+      selector:
+        text:
+    finds:
+      required: true
+      example: Marcy
+      selector:
+        text:
+
+remove_search_word:
+  fields:
+    word:
+      required: true
+      example: dog
+      selector:
+        text:
+    finds:
+      example: Marcy
+      selector:
+        text:

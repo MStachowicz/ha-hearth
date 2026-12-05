@@ -1,7 +1,8 @@
 <!doctype html>
 <!-- A fake Home Assistant for trying the chores card in a browser, with no Home Assistant at all.
      Serve it with: node dev/fake-ha/serve.js  (then http://127.0.0.1:8765/)
-     The hearth actions are imitated in memory; ?p=all or ?p=history opens the other pages. -->
+     The hearth actions are imitated in memory; ?p=all or ?p=history opens the other pages.
+     ?set=house uses the 30 chores of the real house (as of Dec 2026) instead of the short sample. -->
 <html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <style>
 body{margin:0;background:#111;color:#e1e1e1;font-family:Roboto,system-ui,sans-serif;--primary-text-color:#e1e1e1;--secondary-text-color:#a3a3a3;--card-background-color:#1c1c1c;--ha-card-background:#1c1c1c;--divider-color:rgba(225,225,225,0.12);--primary-color:#03a9f4}
@@ -16,14 +17,21 @@ nav button{flex:1;height:36px}
 <div class="wrap" id="w"></div>
 <script>
 const PEOPLE = ['michal', 'darya'];
-const data = { people: PEOPLE, chores: [], log: [] };
+const data = { people: PEOPLE, chores: [], log: [],
+  words: [['dog', 'Marcy'], ['cat', 'Kicia'], ['vacuum', 'hoovering'], ['dishes', 'dishwasher'], ['rubbish', 'bin'], ['trash', 'bin'], ['food', 'feeding']].map(([word, finds]) => ({ word, finds })) };
+const HOUSE = new URLSearchParams(location.search).get('set') === 'house';
 const slug = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 const label = (c) => (c.size ? `${c.name} (${c.size})` : c.name);
 const points = (c) => (PEOPLE.every((p) => c.scores[p] > 0) ? PEOPLE.reduce((a, p) => a + c.scores[p], 0) : null);
 // Sample chores: [name, size, group, darya, michal]; null = not scored yet.
-[['Cook meal', '', 'Kitchen', 8, 10], ['Clean sink', '', 'Kitchen', 2, 2], ['Loading dishwasher', '', 'Kitchen', 4, 5],
+(HOUSE ? [['Loading dishwasher','','Kitchen',9],['Unloading the dishwasher','','Kitchen',9],['Clean sink','','Kitchen',4],['Cook meal','','Kitchen',18],['Tidy kitchen after cooking','','Kitchen',10],['Kitchen full clean','','Kitchen',14],['Wiping surfaces','small','Kitchen',4],['Wiping surfaces','medium','Kitchen',7],['Wiping surfaces','large','Kitchen',9],
+  ['Hoovering','small','Cleaning',6],['Hoovering','large','Cleaning',15],['Bathroom full clean','upstairs','Cleaning',17],['Bathroom full clean','downstairs','Cleaning',7],['Toilet scrubbing','','Cleaning',4],['Doing the bed','','Cleaning',8],['Changing bedsheets','','Cleaning',8],
+  ['Loading washing machine','','Laundry',7],['Unloading washing machine','','Laundry',13],
+  ['Walk Marcy','small','Pets',11],['Walk Marcy','big','Pets',15],['Collecting Marcy poo','','Pets',8],['Feeding pets','','Pets',3],['Kicia litter box','','Pets',17],['Wash Kicia water bowl','','Pets',10],['Fill Kicia water bowl','','Pets',7],
+  ['Grocery shopping','','Errands',18],['Unloading groceries','','Errands',11],['Taking bin bags out','','Errands',5],['Wheeling bins for collection','','Errands',4],['Watering the plants','','Errands',5]]
+  .map(([name, size, group, pts]) => [name, size, group, Math.floor(pts / 2), Math.ceil(pts / 2)]) : [['Cook meal', '', 'Kitchen', 8, 10], ['Clean sink', '', 'Kitchen', 2, 2], ['Loading dishwasher', '', 'Kitchen', 4, 5],
  ['Hoovering', 'small', 'Cleaning', 3, 3], ['Hoovering', 'large', 'Cleaning', 7, 8], ['Walk the dog', 'small', 'Pets', 6, 5],
- ['Walk the dog', 'big', 'Pets', 8, 7], ['Feeding pets', '', 'Pets', 1, 2], ['Ironing', '', 'Laundry', null, 6]]
+ ['Walk the dog', 'big', 'Pets', 8, 7], ['Feeding pets', '', 'Pets', 1, 2], ['Ironing', '', 'Laundry', null, 6]])
   .forEach(([name, size, group, darya, michal]) => {
     const scores = {};
     if (darya != null) scores.darya = darya;
@@ -35,7 +43,7 @@ const addEntry = (key, who, time, by) => {
   const c = data.chores.find((x) => x.key === key);
   data.log.push({ id: 'e' + ++n, chore: key, label: label(c), group: c.group, who, points: points(c), time, by: by || who });
 };
-['cook-meal', 'walk-the-dog-big', 'hoovering-small', 'ironing', 'clean-sink', 'feeding-pets'].forEach((k, i) =>
+(HOUSE ? ['cook-meal', 'walk-marcy-big', 'hoovering-small', 'clean-sink', 'feeding-pets', 'kicia-litter-box'] : ['cook-meal', 'walk-the-dog-big', 'hoovering-small', 'ironing', 'clean-sink', 'feeding-pets']).forEach((k, i) =>
   [1, 30, 80, 200].forEach((h, j) => addEntry(k, (i + j) % 3 ? 'michal' : 'darya', new Date(Date.now() - (h + i * 7) * 3600e3).toISOString())));
 
 // The fake connection: one subscription, re-sent after every change, like Hearth's websocket command.
@@ -48,7 +56,10 @@ const ACTIONS = {
   remove_entry: (d) => { const i = data.log.findIndex((e) => e.id === d.id); if (i < 0) fail('No such entry'); data.log.splice(i, 1); },
   add_chore: (d) => { const key = d.key || slug(d.size ? `${d.name}-${d.size}` : d.name); if (data.chores.some((c) => c.key === key)) fail('There is already a chore called that'); data.chores.push({ key, name: d.name, size: d.size || '', group: d.group || 'Other', scores: d.scores || {}, added_by: d.added_by || me(), added_at: new Date().toISOString() }); },
   update_chore: (d) => Object.assign(chore(d.chore), ...['name', 'size', 'group'].filter((f) => d[f] !== undefined).map((f) => ({ [f]: d[f] }))),
-  set_score: (d) => { const c = chore(d.chore); const p = d.person || me(); if (d.score == null) delete c.scores[p]; else c.scores[p] = d.score; },
+  set_score: (d) => { const c = chore(d.chore); const p = d.person || me(); if (d.score == null) delete c.scores[p]; else c.scores[p] = d.score;
+    const pts = points(c); if (pts !== null) data.log.forEach((e) => { if (e.chore === c.key && e.points == null) e.points = pts; }); },
+  add_search_word: (d) => { if (!d.word || !d.finds || /\s/.test(d.word + d.finds)) fail('One word each'); if (data.words.some((w) => w.word.toLowerCase() === d.word.toLowerCase() && w.finds.toLowerCase() === d.finds.toLowerCase())) fail('Already there'); data.words.push({ word: d.word, finds: d.finds }); },
+  remove_search_word: (d) => { const k = data.words.length; data.words = data.words.filter((w) => !(w.word.toLowerCase() === d.word.toLowerCase() && (d.finds == null || w.finds.toLowerCase() === d.finds.toLowerCase()))); if (data.words.length === k) fail('No such search word'); },
   delete_chore: (d) => { const keys = [].concat(d.chore); data.chores = data.chores.filter((c) => !keys.includes(c.key)); },
 };
 const hass = {

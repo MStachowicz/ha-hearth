@@ -250,11 +250,13 @@ history_path: /home-dashboard/chores-history  # optional: likewise chores-histor
 groups: [Kitchen, Cleaning, Laundry, Pets, Errands]  # optional: the order of groups
 ```
 
-- **main:** each person's points for the last 7 days and the split, points per week for 8 weeks, a "Log a chore" grid of the chosen person's most-logged chores (with Undo), the latest entries and who does what in each group.
-- **all:** every chore by group, with a log button per size. Tapping a name shows the scores, lets you change yours, or deletes the chore. Chores waiting for your score are listed at the top.
+- **main:** each person's points for the last 7 days and the split, points per week for 8 weeks, a "Log a chore" grid of the chosen person's most-logged chores (with Undo) and a search box over all the chores, the latest entries and who does what in each group.
+- **all:** every chore by group, with a log button per size. Tapping a name shows the scores, lets you change yours, or deletes the chore. Chores waiting for your score are listed at the top, and the search words at the bottom.
 - **history:** every entry, by day, with totals by month, a search box and a filter per person. Tapping an entry lets you remove it.
 
 A new chore is scored by whoever adds it; it gets points once everyone has scored it, and each score stays hidden from the others until then. It can be logged before that: those entries get their points once it's scored. Changing a score later doesn't change points already logged.
+
+The search finds every word typed in a chore's name, size or group, at the start of a word first. It forgives a slip (one letter out in a word of 4 letters or more, two in 7 or more, as long as the first letter is right), and uses the **search words**: a list, shared by everyone, where searching for one word also finds chores with another ("dog" finds "Marcy"). Edit it from Search words at the bottom of the all page. It starts with dog → Marcy, cat → Kicia, vacuum → hoovering, dishes → dishwasher, rubbish → bin, trash → bin and food → feeding.
 
 Hearth's people (its Configure button) should be the same as the card's: it adds up the points from their scores.
 
@@ -270,6 +272,8 @@ Any signed-in user can use these. Where `person` is left out, it's whoever is ca
 | `hearth.update_chore` | `chore`, `name`, `size`, `group` |
 | `hearth.set_score` | `chore`, `person`, `score` (1 to 10) |
 | `hearth.delete_chore` | `chore` (one key or a list). Entries already logged stay in the log. |
+| `hearth.add_search_word` | `word`, `finds` (one word each, e.g. dog and Marcy) |
+| `hearth.remove_search_word` | `word`, `finds` (leave out to remove every one for that word) |
 
 For example, from an NFC tag or an automation:
 

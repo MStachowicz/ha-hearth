@@ -20,6 +20,7 @@ if (step === 'all') {
   ok(r.success, 'hearth/chores/subscribe accepted');
   await sleep(300);
   ok(snaps.length === 1 && JSON.stringify(snaps[0].people) === '["michal","darya"]', 'first snapshot has the people');
+  ok(Array.isArray(snaps[0].words), `the snapshot has the search words (${snaps[0].words.map((w) => `${w.word}→${w.finds}`).join(', ')})`);
 
   let a = await svc('add_chore', { name: 'Cook meal', group: 'Kitchen', scores: { michal: 10, darya: 8 }, key: 'cook-meal', added_by: 'darya' }, true);
   ok(a.success && a.result.response.chore.key === 'cook-meal', 'add_chore with key and scores');
@@ -54,6 +55,33 @@ if (step === 'all') {
   ok(a.success && a.result.response.chore.scores.darya === 4, 'set_score');
   await sleep(300);
   ok((await points('sensor.chores_darya_points_last_7_days')) === '7', 'the waiting entry now counts the new points, 7');
+  let waiting = snaps[snaps.length - 1].log.find((e) => e.chore === 'hoovering-small');
+  ok(waiting && waiting.points === 7, `the waiting entry was given the points when the last score came in (${waiting && waiting.points})`);
+  await svc('set_score', { chore: 'hoovering-small', person: 'darya', score: 6 });
+  await sleep(300);
+  waiting = snaps[snaps.length - 1].log.find((e) => e.chore === 'hoovering-small');
+  ok(waiting.points === 7 && (await points('sensor.chores_darya_points_last_7_days')) === '7', 'changing a score afterwards leaves that entry at 7');
+  await svc('set_score', { chore: 'hoovering-small', person: 'darya', score: 4 });
+
+  // Search words. Clear out any left from a run before, except the starter ones.
+  for (const w of snaps[snaps.length - 1].words.filter((x) => ['pup', 'telly'].includes(x.word))) await svc('remove_search_word', { word: w.word, finds: w.finds });
+  a = await svc('add_search_word', { word: 'pup', finds: 'Marcy' });
+  ok(a.success, 'add_search_word');
+  ok(!(await svc('add_search_word', { word: 'PUP', finds: 'marcy' })).success, 'the same search word again refused');
+  ok(!(await svc('add_search_word', { word: 'hound dog', finds: 'Marcy' })).success, 'two words refused');
+  ok(!(await svc('add_search_word', { word: 'Marcy', finds: 'marcy' })).success, 'a word finding itself refused');
+  ok(!(await svc('add_search_word', { word: ' ', finds: 'Marcy' })).success, 'an empty word refused');
+  ok((await svc('add_search_word', { word: 'pup', finds: 'Kicia' })).success, 'one search word can find two words');
+  await sleep(300);
+  let words = snaps[snaps.length - 1].words;
+  ok(words.some((w) => w.word === 'pup' && w.finds === 'Marcy') && words.some((w) => w.word === 'pup' && w.finds === 'Kicia'), 'both are in the snapshot');
+  ok((await svc('remove_search_word', { word: 'Pup', finds: 'kicia' })).success, 'remove_search_word (one of them)');
+  ok(!(await svc('remove_search_word', { word: 'pup', finds: 'Kicia' })).success, 'removing it twice refused');
+  ok((await svc('remove_search_word', { word: 'pup' })).success, 'remove_search_word (every one for the word)');
+  ok((await svc('add_search_word', { word: 'telly', finds: 'tv' })).success, 'add telly → tv, to check after the restart');
+  await sleep(300);
+  words = snaps[snaps.length - 1].words;
+  ok(!words.some((w) => w.word === 'pup') && words.some((w) => w.word === 'telly'), 'the snapshot follows');
 
   a = await svc('update_chore', { chore: 'hoovering-small', size: 'large' }, true);
   ok(a.success && a.result.response.chore.size === 'large', 'update_chore');
@@ -80,6 +108,8 @@ if (step === 'after-restart') {
   await c.sub({ type: 'hearth/chores/subscribe' }, (e) => snaps.push(e));
   await sleep(300);
   ok(snaps[0].chores.length === 1 && snaps[0].log.length === 2, 'the data survived the restart');
-  ok((await points('sensor.chores_darya_points')) === '18', 'Darya total still 18');
+  ok((await points('sensor.chores_darya_points')) === '25', 'Darya total 25: the old cook meal 18, and hoovering 7, kept although the chore was deleted');
+  ok(snaps[0].words.some((w) => w.word === 'telly' && w.finds === 'tv'), 'the search words survived the restart');
+  ok(snaps[0].log.some((e) => e.chore === 'hoovering-small' && e.points === 7), 'the frozen points survived the restart');
 }
 c.close();

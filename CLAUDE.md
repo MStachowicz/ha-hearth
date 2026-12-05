@@ -7,7 +7,7 @@ A Home Assistant custom integration (`custom_components/hearth`), installed from
 - The cards contain no entity IDs; those are in each dashboard's card config.
 - Draft new UI first and get it approved before building it.
 - Test before every release (see `dev/README.md`):
-  - card changes on the fake page;
+  - card changes on the fake page, at phone width, with many generated inputs and not just a few by hand (`node dev/test-search.mjs` for the search);
   - anything in Python on the test Home Assistant: `node test-hearth.mjs`, a restart and `after-restart`, and `node test-nonadmin.mjs`.
 - Never commit `dev/ha-config/` or `dev/cred.json`.
 

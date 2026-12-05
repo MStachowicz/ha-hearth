@@ -30,7 +30,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.15.0';
+const HC_VERSION = '0.16.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -4717,7 +4717,7 @@ function chStart(hass) {
     .subscribeMessage(
       (msg) => {
         if (gen !== l.gen) return;
-        l.data = { chores: msg.chores || [], log: msg.log || [] };
+        l.data = { chores: msg.chores || [], log: msg.log || [], words: msg.words || [] };
         l.error = null;
         l.subs.forEach((f) => f());
       },
@@ -4789,6 +4789,7 @@ function chModel(hass, cfg) {
   const byKey = {};
   chores.forEach((c) => {
     c.pts = chPoints(c, people);
+    c.words = chWordsOf(c);
     byKey[c.key] = c;
   });
   const log = ((d && d.log) || [])
@@ -4808,6 +4809,7 @@ function chModel(hass, cfg) {
     log,
     ready: !!d,
     error: chStore.error,
+    words: ((d && d.words) || []).filter((w) => w && w.word && w.finds),
     mine: chores.filter((c) => chNum(c.scores[me.key]) === null),
   };
 }
@@ -4866,6 +4868,99 @@ function chNotify(hass, person, title, message, path) {
     .catch(() => {});
 }
 
+/* ---------- search ----------
+   Every word typed has to match the chore's name, size or group. A word counts, best first:
+   4 at the start of a chore word, 3 anywhere in one, 2 through a search word (dog finds Marcy),
+   1 with a spelling slip (one letter out in a word of 4+ letters, two in 7+; the first letter must be right). */
+const chWordsOf = (c) => `${c.name} ${c.size} ${c.group}`.toLowerCase().split(/\s+/).filter(Boolean);
+const chQWords = (q) => String(q).toLowerCase().split(/\s+/).filter(Boolean);
+function chDist(a, b) {
+  const d = [...Array(b.length + 1).keys()];
+  for (let i = 1; i <= a.length; i++) {
+    let p = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const t = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, p + (a[i - 1] === b[j - 1] ? 0 : 1));
+      p = t;
+    }
+  }
+  return d[b.length];
+}
+// Does the typed word w, give or take a slip, start the chore word cw?
+function chNear(w, cw) {
+  const tol = w.length >= 7 ? 2 : w.length >= 4 ? 1 : 0;
+  if (!tol || w[0] !== cw[0]) return false;
+  for (let n = Math.max(1, w.length - tol); n <= Math.min(cw.length, w.length + tol); n++) if (chDist(w, cw.slice(0, n)) <= tol) return true;
+  return false;
+}
+function chWordHit(c, w, words) {
+  if (c.words.some((cw) => cw.startsWith(w))) return { s: 4, hl: w };
+  if (c.words.some((cw) => cw.includes(w))) return { s: 3, hl: w };
+  for (const x of words) {
+    const f = String(x.word).toLowerCase();
+    const t = String(x.finds).toLowerCase();
+    if ((f === w || (w.length >= 3 && f.startsWith(w))) && c.words.some((cw) => cw.startsWith(t))) return { s: 2, hl: t, via: [x.word, x.finds] };
+  }
+  const cw = c.words.find((x) => chNear(w, x));
+  return cw ? { s: 1, hl: cw } : { s: 0 };
+}
+// The chores matching q, best first; ties go to rank(c) (higher first), then list order.
+function chSearch(chores, q, words, rank = () => 0) {
+  const ws = chQWords(q);
+  const out = [];
+  if (!ws.length) return out;
+  for (const c of chores) {
+    let s = 0;
+    const hl = [];
+    const via = [];
+    let ok = true;
+    for (const w of ws) {
+      const h = chWordHit(c, w, words);
+      if (!h.s) {
+        ok = false;
+        break;
+      }
+      s += h.s;
+      hl.push(h.hl);
+      if (h.via) via.push(h.via);
+    }
+    if (ok) out.push({ c, s, hl, via, r: rank(c) });
+  }
+  return out.sort((a, b) => b.s - a.s || b.r - a.r || a.c.order - b.c.order);
+}
+// Highlight: mark letters in the plain text first, then build the HTML once, so a mark can never land
+// inside another one's tag. Each word lights one place: where it starts a word if it can.
+function chHi(t, hl) {
+  t = String(t);
+  const low = t.toLowerCase();
+  const on = new Array(low.length).fill(false);
+  // toLowerCase can change the length (e.g. "İ"): then don't highlight rather than mark the wrong letters.
+  if (low.length !== t.length) return esc(t);
+  for (const w of hl || []) {
+    if (!w) continue;
+    let at = -1;
+    for (let k = low.indexOf(w); k >= 0; k = low.indexOf(w, k + 1)) {
+      if (at < 0) at = k;
+      if (k === 0 || /\s/.test(low[k - 1])) {
+        at = k;
+        break;
+      }
+    }
+    if (at >= 0) for (let k = at; k < at + w.length; k++) on[k] = true;
+  }
+  let out = '';
+  let open = false;
+  for (let k = 0; k < t.length; k++) {
+    if (on[k] !== open) {
+      out += on[k] ? '<mark>' : '</mark>';
+      open = on[k];
+    }
+    out += esc(t[k]);
+  }
+  return out + (open ? '</mark>' : '');
+}
+
 const CH_CSS = `
   .stack { display: flex; flex-direction: column; gap: 12px; }
   ha-card { padding: 16px; display: flex; flex-direction: column; gap: 12px; }
@@ -4897,7 +4992,7 @@ const CH_CSS = `
   .tile { display: flex; flex-direction: column; align-items: flex-start; justify-content: space-between; gap: 6px; min-height: 64px; padding: 10px 12px; border-radius: 12px; text-align: left;
           background: color-mix(in srgb, var(--primary-text-color) 5%, transparent); border: 1px solid var(--hc-line); }
   .tile b { font-weight: 400; font-size: 14px; line-height: 1.25; }
-  .tile span { display: flex; gap: 6px; align-items: center; }
+  .tile > span { display: flex; gap: 6px; align-items: center; }
   .pts { font-size: 12px; font-variant-numeric: tabular-nums; padding: 1px 7px; border-radius: 999px; background: var(--hc-track); white-space: nowrap; flex: none; }
   .pts.wait { color: #b9a3ec; background: rgba(164,139,224,0.15); }
   .lnks { display: flex; gap: 8px; }
@@ -4946,12 +5041,32 @@ const CH_CSS = `
   .val { min-width: 28px; text-align: center; font-size: 16px; font-variant-numeric: tabular-nums; }
   .var { display: flex; align-items: center; gap: 10px; padding: 8px 0; border-top: 1px solid var(--hc-line); }
   .empty { padding: 4px 0; }
+  .part { display: flex; flex-direction: column; gap: 12px; }
+  .part:empty { display: none; }
+  .sbox { position: relative; }
+  .sbox > svg { position: absolute; left: 12px; top: 12px; width: 20px; height: 20px; color: var(--secondary-text-color); pointer-events: none; }
+  .sbox input.tx { padding: 0 44px 0 40px; -webkit-appearance: none; appearance: none; }
+  .sbox input::-webkit-search-cancel-button, .sbox input::-webkit-search-decoration { -webkit-appearance: none; appearance: none; display: none; }
+  input.tx:focus { outline: 2px solid var(--primary-color); outline-offset: -1px; border-color: transparent; }
+  .clr { position: absolute; right: 2px; top: 2px; width: 40px; height: 40px; border: 0; padding: 0; background: none; border-radius: 50%; color: var(--secondary-text-color);
+         display: flex; align-items: center; justify-content: center; }
+  .clr svg { width: 18px; height: 18px; }
+  .clr[hidden] { display: none; }
+  mark { background: color-mix(in srgb, var(--primary-color) 28%, transparent); color: inherit; border-radius: 3px; }
+  .via { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .chip { font-size: 12px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; color: var(--primary-color); background: color-mix(in srgb, var(--primary-color) 15%, transparent); }
+  .nores { display: flex; flex-direction: column; gap: 8px; align-items: flex-start; }
+  .nores .lnk { flex: none; max-width: 100%; padding: 0 14px; box-sizing: border-box; }
+  .nores .lnk span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .addw { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
+  .stp svg { width: 16px; height: 16px; }
 `;
 
 const CH_ICON = {
   list: '<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r=".8" fill="currentColor"/><circle cx="4.5" cy="12" r=".8" fill="currentColor"/><circle cx="4.5" cy="18" r=".8" fill="currentColor"/>',
   tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/>',
 };
 const chIcon = (n) => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CH_ICON[n] || ICON[n]}</svg>`;
 
@@ -4962,6 +5077,7 @@ class ChoresCard extends HTMLElement {
     this._cfg = { page: 'main', ...config };
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._q = this._q || '';
+    this._sq = this._sq || '';
     this._filter = this._filter || 'all';
     this._days = this._days || 14;
     this._flashes = this._flashes || {};
@@ -5017,7 +5133,10 @@ class ChoresCard extends HTMLElement {
     if (m.error) html = `<ha-card><h2>Chores</h2><div class="sub">Couldn't reach Hearth: ${esc(m.error)}</div></ha-card>`;
     else if (!m.ready) html = `<ha-card><div class="sub">Loading chores…</div></ha-card>`;
     else if (page === 'history') return this._renderHistory(m, force);
-    else html = page === 'all' ? this._allPage(m) : this._mainPage(m);
+    else if (page !== 'all') {
+      this._last = null;
+      return this._renderMain(m, force);
+    } else html = this._allPage(m);
     if (!force && html === this._last) return;
     this._last = html;
     this.shadowRoot.innerHTML = `<style>:host{display:block}${BASE_CSS}${CH_CSS}</style><div class="stack">${html}</div>`;
@@ -5081,6 +5200,12 @@ class ChoresCard extends HTMLElement {
         const who = this._who || m.me.key;
         window.dispatchEvent(new CustomEvent('haptic', { detail: 'light' }));
         const k = await chAddLog(h, m, ch, who);
+        if (this._sq) {
+          // Logged from a search: back to the usual tiles, with the Undo.
+          this._sq = '';
+          const q = this.shadowRoot.querySelector('#sq');
+          if (q) q.value = '';
+        }
         this._flash(k, ch, who);
       } else if (a === 'undo') {
         if (this._toast && this._toast.k === d.k) this._toast = null;
@@ -5090,7 +5215,8 @@ class ChoresCard extends HTMLElement {
       } else if (a === 'remove') {
         await chRemoveEntry(h, d.uid);
       } else if (a === 'go') navigate(chPath(c, d.to));
-      else if (a === 'new') this._dialog('new');
+      else if (a === 'new') this._dialog('new', { name: d.name ? d.name.charAt(0).toUpperCase() + d.name.slice(1) : '' });
+      else if (a === 'words') this._dialog('words');
       else if (a === 'score') this._dialog('score', { keys: d.key ? [d.key] : m.mine.map((x) => x.key) });
       else if (a === 'details') {
         const ch = m.byKey[d.key];
@@ -5135,6 +5261,55 @@ class ChoresCard extends HTMLElement {
   }
 
   /* ---------- main page ---------- */
+
+  // The page is built once and its parts are filled in separately, so the search box is never
+  // redrawn while someone is typing in it (that would close the phone's keyboard).
+  _renderMain(m, force) {
+    const root = this.shadowRoot;
+    if (!root.querySelector('.p-log')) {
+      root.innerHTML = `<style>:host{display:block}${BASE_CSS}${CH_CSS}</style><div class="stack">
+        <div class="part p-hero"></div>
+        <ha-card><h2>Log a chore</h2><div class="part p-who"></div>
+          <div class="sbox">${chIcon('search')}<input id="sq" class="tx" type="search" placeholder="Find a chore" aria-label="Find a chore"
+            autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" enterkeyhint="search">
+            <button class="clr" aria-label="Clear the search" hidden>${icon('close')}</button></div>
+          <div class="part p-log"></div></ha-card>
+        <div class="part p-recent"></div><div class="part p-what"></div></div>`;
+      this._parts = {};
+      const q = root.querySelector('#sq');
+      q.value = this._sq;
+      q.addEventListener('input', () => {
+        this._sq = q.value;
+        this._fillMain(this._m, false);
+      });
+      q.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          q.blur(); // puts the keyboard away so the results can be seen
+        }
+      });
+      root.querySelector('.clr').addEventListener('click', () => {
+        this._sq = '';
+        q.value = '';
+        this._fillMain(this._m, false);
+        q.focus();
+      });
+    }
+    this._fillMain(m, force);
+  }
+
+  _fillMain(m, force) {
+    const root = this.shadowRoot;
+    const parts = this._mainPage(m);
+    Object.keys(parts).forEach((k) => {
+      if (!force && this._parts[k] === parts[k]) return;
+      this._parts[k] = parts[k];
+      const el = root.querySelector(`.p-${k}`);
+      el.innerHTML = parts[k];
+      this._wire(el);
+    });
+    root.querySelector('.clr').hidden = !this._sq;
+  }
 
   _mainPage(m) {
     const now = Date.now();
@@ -5212,28 +5387,38 @@ class ChoresCard extends HTMLElement {
     });
     const ranked = Object.keys(freq).sort((x, y) => freq[y] - freq[x] || (m.byKey[y].pts || 0) - (m.byKey[x].pts || 0));
     m.chores.forEach((ch) => ranked.length < 6 && !ranked.includes(ch.key) && ranked.push(ch.key));
+    const tile = (ch, hl) => {
+      const pts = ch.pts !== null ? `<span class="pts">+${ch.pts}</span>` : `<span class="pts wait">Not scored</span>`;
+      return `<button class="tile" data-act="log" data-key="${esc(ch.key)}" aria-label="Log ${esc(chLabel(ch))}"><b>${chHi(ch.name, hl)}</b><span>${pts}<span class="sub">${chHi(ch.size, hl)}</span></span></button>`;
+    };
     const tiles = ranked
       .slice(0, 6)
-      .map((k) => {
-        const ch = m.byKey[k];
-        const pts = ch.pts !== null ? `<span class="pts">+${ch.pts}</span>` : `<span class="pts wait">Not scored</span>`;
-        return `<button class="tile" data-act="log" data-key="${esc(k)}" aria-label="Log ${esc(chLabel(ch))}"><b>${esc(ch.name)}</b><span>${pts}<span class="sub">${esc(ch.size)}</span></span></button>`;
-      })
+      .map((k) => tile(m.byKey[k], []))
       .join('');
     const whoP = m.people.find((p) => p.key === who);
     const hint = who === m.me.key ? (Object.keys(freq).length ? 'Your most-logged chores. Tap one to log it.' : 'Tap a chore to log it.') : `${whoP.name}'s most-logged chores. Tap one to log it for ${whoP.name}.`;
+    const q = this._sq.trim();
+    let found;
+    if (q) {
+      const hits = chSearch(m.chores, q, m.words, (c) => freq[c.key] || 0);
+      if (!hits.length)
+        found = `<div class="nores"><span class="sub">No chore matches “${esc(q)}”.</span>
+          <button class="lnk" data-act="new" data-name="${esc(q)}">${icon('plus')}<span>New chore “${esc(q)}”</span></button></div>`;
+      else {
+        const vias = [...new Map(hits.flatMap((x) => x.via).map((v) => [v.join('=').toLowerCase(), v])).values()];
+        found = `<div class="via"><span class="sub">${hits.length} ${hits.length === 1 ? 'chore matches' : 'chores match'}. Tap one to log it for ${esc(whoP.name)}.</span>${vias
+          .map(([f, t]) => `<span class="chip">${esc(f)} = ${esc(t)}</span>`)
+          .join('')}</div><div class="tiles">${hits.map((x) => tile(x.c, x.hl)).join('')}</div>`;
+      }
+    } else found = `<span class="sub">${esc(hint)}</span><div class="tiles">${tiles || '<span class="sub">No chores yet.</span>'}</div>`;
     const toast = this._toast
       ? `<div class="toast" role="status">${chIcon('tick')}<span class="nm grow">${esc(this._toast.text)}</span><button class="ghost" data-act="undo" data-k="${esc(this._toast.k)}">Undo</button></div>`
       : '';
-    const logCard = `<ha-card>
-      <h2>Log a chore</h2>
-      <div style="display:flex;flex-direction:column;gap:6px"><span class="sub">Who did it?</span>${this._whoSegs(m, false)}</div>
-      <span class="sub">${esc(hint)}</span>
-      <div class="tiles">${tiles || '<span class="sub">No chores yet.</span>'}</div>
+    const whoPart = `<div style="display:flex;flex-direction:column;gap:6px"><span class="sub">Who did it?</span>${this._whoSegs(m, false)}</div>`;
+    const logPart = `${found}
       ${toast}${this._errLine()}${this._waitBox(m)}
       <div class="lnks"><button class="lnk" data-act="go" data-to="all">All ${m.chores.length} chores</button>
-        <button class="lnk" data-act="new">${icon('plus')}New chore</button></div>
-    </ha-card>`;
+        <button class="lnk" data-act="new">${icon('plus')}New chore</button></div>`;
 
     const recent = m.log
       .slice(0, 8)
@@ -5270,7 +5455,7 @@ class ChoresCard extends HTMLElement {
       .join('');
     const whatCard = `<ha-card><div><h2>Who does what</h2><span class="sub">Share of points, last 7 days</span></div>${rows}</ha-card>`;
 
-    return hero + logCard + recentCard + whatCard;
+    return { hero, who: whoPart, log: logPart, recent: recentCard, what: whatCard };
   }
 
   /* ---------- all chores ---------- */
@@ -5325,7 +5510,13 @@ class ChoresCard extends HTMLElement {
         return `<ha-card style="gap:0"><h2 style="margin-bottom:6px">${esc(g)}</h2>${rows}</ha-card>`;
       })
       .join('');
-    return top + waiting + (cards || '<ha-card><div class="sub">No chores yet. Add one with New chore.</div></ha-card>');
+    const wl = m.words;
+    const wsum = wl.length
+      ? wl.slice(0, 4).map((w) => `${w.word} → ${w.finds}`).join(', ') + (wl.length > 4 ? `, and ${wl.length - 4} more` : '')
+      : 'None yet. Add one, e.g. so a search for “dog” finds Marcy.';
+    const wordsCard = `<ha-card style="padding:4px 16px"><button class="le btn" style="border-top:0" data-act="words">${chIcon('search')}<span class="grow"><span class="nm">Search words</span>
+      <span class="sub">${esc(wsum)}</span></span>${icon('chev')}</button></ha-card>`;
+    return top + waiting + (cards || '<ha-card><div class="sub">No chores yet. Add one with New chore.</div></ha-card>') + wordsCard;
   }
 
   /* ---------- history ---------- */
@@ -5428,7 +5619,9 @@ class ChoresDialog extends HTMLElement {
     this._o = opts;
     this._i = 0;
     this._group = (card._cfg.groups || CH_GROUPS)[0];
-    this._name = '';
+    this._name = opts.name || '';
+    this._wf = '';
+    this._wt = '';
     this._score = null;
     this._phase = 'ask';
     this._edits = {};
@@ -5447,7 +5640,7 @@ class ChoresDialog extends HTMLElement {
     document.body.appendChild(this);
     this._unsub = [chSubscribe(this._hass, () => this._live())];
     this._render();
-    const first = r.querySelector('input.tx');
+    const first = mode === 'new' ? r.querySelector('input.tx') : null;
     (first || r.querySelector('.x')).focus();
   }
 
@@ -5473,6 +5666,13 @@ class ChoresDialog extends HTMLElement {
   // Redraw on list changes only where nothing is being typed or picked.
   _live() {
     if (this._mode === 'entry' || this._mode === 'details') this._render();
+    else if (this._mode === 'words') {
+      // Only the list: the boxes may be being typed in.
+      const l = this.shadowRoot.querySelector('.wlist');
+      if (!l) return;
+      l.innerHTML = this._wordRows(this._model());
+      l.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', () => this._act(el.dataset.act, el.dataset)));
+    }
   }
 
   _render() {
@@ -5483,6 +5683,21 @@ class ChoresDialog extends HTMLElement {
     r.querySelector('[role=dialog]').setAttribute('aria-label', ttl);
     r.querySelector('.body').innerHTML = body + (this._err ? `<div class="err">${esc(this._err)}</div>` : '');
     r.querySelectorAll('.body [data-act]').forEach((el) => el.addEventListener('click', () => this._act(el.dataset.act, el.dataset)));
+    const wf = r.querySelector('#wf');
+    const wt = r.querySelector('#wt');
+    if (wf && wt) {
+      const sync = () => {
+        this._wf = wf.value;
+        this._wt = wt.value;
+        const add = r.querySelector('[data-act=addword]');
+        if (add) add.disabled = !(this._wf.trim() && this._wt.trim());
+      };
+      wf.value = this._wf;
+      wt.value = this._wt;
+      [wf, wt].forEach((el) => el.addEventListener('input', sync));
+      wf.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), wt.focus()));
+      wt.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), this._act('addword', {})));
+    }
     const name = r.querySelector('#cname');
     if (name) {
       name.value = this._name;
@@ -5583,6 +5798,32 @@ class ChoresDialog extends HTMLElement {
     ];
   }
 
+  _wordRows(m) {
+    return (
+      m.words
+        .map((w) => {
+          const t = String(w.finds).toLowerCase();
+          const n = m.chores.filter((c) => c.words.some((cw) => cw.startsWith(t))).length;
+          return `<div class="var"><div class="grow"><span class="nm">${esc(w.word)} <span class="sub">→</span> ${esc(w.finds)}</span>
+            <span class="sub">${n ? `Finds ${n} chore${n === 1 ? '' : 's'}` : 'No chore has this word yet'}</span></div>
+            <button class="stp" data-act="unword" data-w="${esc(w.word)}" data-f="${esc(w.finds)}" aria-label="Remove ${esc(w.word)} → ${esc(w.finds)}">${icon('close')}</button></div>`;
+        })
+        .join('') || '<div class="sub empty">No search words yet.</div>'
+    );
+  }
+
+  _page_words(m) {
+    return [
+      'Search words',
+      `<div class="sub">Searching for the word on the left also finds chores with the word on the right. You share this list.</div>
+       <div class="wlist">${this._wordRows(m)}</div>
+       <div style="display:flex;flex-direction:column;gap:8px"><span class="nm" style="font-weight:500">Add one</span>
+         <div class="addw"><input id="wf" class="tx" type="text" placeholder="e.g. pup" aria-label="Search word" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next">
+           <span class="sub">→</span><input id="wt" class="tx" type="text" placeholder="e.g. Marcy" aria-label="Word it finds" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="done"></div>
+         <button class="pri" data-act="addword" ${this._wf.trim() && this._wt.trim() ? '' : 'disabled'}>Add</button></div>`,
+    ];
+  }
+
   _page_entry(m) {
     const e = m.log.find((x) => x.uid === this._o.uid);
     if (!e) return ['Entry', `<div class="sub">This entry has been removed.</div><button class="pri" data-act="close">Done</button>`];
@@ -5606,6 +5847,16 @@ class ChoresDialog extends HTMLElement {
     try {
       if (a === 'close') return this.close();
       if (a === 'pick') this._score = Number(d.v);
+      else if (a === 'addword') {
+        const word = this._wf.trim();
+        const finds = this._wt.trim();
+        if (!word || !finds) return;
+        if (/\s/.test(word) || /\s/.test(finds)) throw new Error('one word on each side, please');
+        if (m.words.some((w) => w.word.toLowerCase() === word.toLowerCase() && w.finds.toLowerCase() === finds.toLowerCase())) throw new Error(`${word} already finds ${finds}`);
+        await h.callService('hearth', 'add_search_word', { word, finds });
+        this._wf = '';
+        this._wt = '';
+      } else if (a === 'unword') await h.callService('hearth', 'remove_search_word', { word: d.w, finds: d.f });
       else if (a === 'group') this._group = d.g;
       else if (a === 'next') {
         this._i++;

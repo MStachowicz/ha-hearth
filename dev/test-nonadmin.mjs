@@ -24,6 +24,10 @@ let s = await d.svc('log_chore', { chore: 'cook-meal', id: 'dtest1' }, true);
 ok(s.success && s.result.response.entry.who === 'darya' && s.result.response.entry.by === 'darya', 'non-admin logs, and the person comes from her login');
 s = await d.svc('set_score', { chore: 'cook-meal', score: 7 });
 ok(s.success, 'non-admin can score');
+s = await d.svc('add_search_word', { word: 'nonadmintest', finds: 'Marcy' });
+ok(s.success, 'non-admin can add a search word');
+s = await d.svc('remove_search_word', { word: 'nonadmintest' });
+ok(s.success, 'non-admin can remove a search word');
 await sleep(300);
 ok(snaps.length >= 3, `non-admin gets live updates (${snaps.length})`);
 
