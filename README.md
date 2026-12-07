@@ -205,7 +205,7 @@ items:
 
 ## Hold button
 
-A tile you press and hold to run something you don't want to happen by accident, such as unlocking a door. While you hold it, the border and "Keep holding…" turn the tile's colour and a ring draws itself round the icon; at the end the icon's circle fills solid. When it's full the action runs, the tile gives a small pop, and it turns green with a tick for a few seconds (or red, with the reason, if it failed), then empties again. Letting go early drains it back and shows the hint, and moving your finger more than a little stops it. In the Home Assistant app the phone gives a light tap when the hold starts and a success (or failure) buzz at the end.
+A tile you press and hold to run something you don't want to happen by accident, such as unlocking a door. While you hold it, the border and "Keep holding…" turn the tile's colour and a ring draws itself round the icon, taking the whole hold. The moment the ring closes, the action runs and, in the same instant, the icon's circle turns solid green with a tick and the tile gives a small pop; it doesn't wait for Home Assistant's reply. If the reply says the action failed, it turns red with the reason. After a few seconds it empties again. Letting go early drains it back and shows the hint, and moving your finger more than a little stops it. In the Home Assistant app the phone gives a light tap when the hold starts and a success (or failure) buzz at the end.
 
 The tile keeps the touch to itself (otherwise iOS cancels a finger held still), so a swipe that starts on it doesn't scroll the page.
 

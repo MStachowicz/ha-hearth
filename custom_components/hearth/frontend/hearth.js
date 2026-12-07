@@ -3542,6 +3542,8 @@ function cubicBezier(x1, y1, x2, y2) {
 
 // The house style for hold buttons (Michal, 2026-12-03): a ring drawn round the
 // icon, on a strongly smoothed curve (ease-in-out at 200%), held for 1.5 s.
+// Since 2026-12-07 the ring takes the whole hold, with no solid fill inside it,
+// and the tile turns green the moment the ring closes (Michal's choice).
 const HOLD_DEFAULTS = { hold: 1.5, fill: 'ring', curve: [0.97, 0, 0.03, 1], effect: 1 };
 const HOLD_CURVES = { linear: [0, 0, 1, 1], smooth: [0.65, 0, 0.35, 1], 'quick-start': [0.22, 0.8, 0.36, 1], 'build-up': [0.55, 0, 0.9, 0.45] };
 const HOLD_DRAIN = cubicBezier(0.2, 0.7, 0.3, 1);
@@ -3650,17 +3652,18 @@ class HoldButtonCard extends HTMLElement {
     this._status();
   }
 
-  // Progress 0..1 (already eased). Ring: the ring draws over the first 85%, then the
-  // icon's circle fills solid. Sweep: the tile fills from the left.
-  _draw(p) {
+  // Progress 0..1 (already eased). Ring: the ring draws round the icon over the whole
+  // hold; f (0..1) is the icon's solid circle, only filled once the hold is done.
+  // Sweep: the tile fills from the left.
+  _draw(p, f = 0) {
     this._p = p;
+    this._f = f;
     if (this._fill) {
       this._fill.style.transform = `scaleX(${p})`;
       return;
     }
-    this._circle.setAttribute('stroke-dashoffset', (RING_C * (1 - Math.min(1, p / 0.85))).toFixed(2));
+    this._circle.setAttribute('stroke-dashoffset', (RING_C * (1 - p)).toFixed(2));
     this._circle.style.opacity = p > 0.001 ? '1' : '0';
-    const f = Math.max(0, (p - 0.85) / 0.15);
     this._rfill.style.transform = `scale(${f})`;
     this._card.classList.toggle('full', f > 0.6);
   }
@@ -3669,10 +3672,12 @@ class HoldButtonCard extends HTMLElement {
   _drain(ms = 260, then) {
     cancelAnimationFrame(this._drainRaf);
     const from = this._p;
+    const fromF = this._f || 0;
     const t0 = performance.now();
     const step = (now) => {
       const x = Math.min(1, (now - t0) / ms);
-      this._draw(from * (1 - HOLD_DRAIN(x)));
+      const k = 1 - HOLD_DRAIN(x);
+      this._draw(from * k, fromF * k);
       if (x < 1) this._drainRaf = requestAnimationFrame(step);
       else if (then) then();
     };
@@ -3694,10 +3699,11 @@ class HoldButtonCard extends HTMLElement {
     // is complete. A hold that starts while it's still draining carries on from there.
     const t0 = performance.now();
     const from = this._p;
+    const fromF = this._f || 0;
     const step = (now) => {
       if (!this._timer) return;
       const x = Math.min(1, (now - t0) / ms);
-      this._draw(Math.max(from * (1 - x), this._ease(x)));
+      this._draw(Math.max(from * (1 - x), this._ease(x)), fromF * (1 - Math.min(1, x * 4)));
       this._timer.raf = requestAnimationFrame(step);
     };
     this._timer = {
@@ -3706,7 +3712,7 @@ class HoldButtonCard extends HTMLElement {
         cancelAnimationFrame(this._timer.raf);
         this._timer = null;
         this._card.classList.remove('holding');
-        this._draw(1);
+        this._draw(1, 1);
         this._run();
       }, ms),
     };
@@ -3727,8 +3733,20 @@ class HoldButtonCard extends HTMLElement {
     const c = this._cfg;
     const [domain] = c.entity.split('.');
     const [d, s] = (c.action || `${domain}.${HOLD_SERVICE[domain] || 'turn_on'}`).split('.');
+    const pop = () => {
+      this._card.classList.add('pop');
+      setTimeout(() => this._card.classList.remove('pop'), 180);
+    };
+    // Green, with the tick, the pop and the success tap, the moment the hold is done,
+    // in the same instant the action is sent, without waiting for Home Assistant's
+    // reply. If the reply says it failed, it turns red with the reason.
     this._busy = true;
-    this._st.textContent = '…';
+    this._card.classList.remove('err');
+    this._card.classList.add('done');
+    this._haIcon.setAttribute('icon', 'mdi:check');
+    this._st.textContent = `${c.done} just now`;
+    window.dispatchEvent(new CustomEvent('haptic', { detail: 'success' }));
+    pop();
     let error = null;
     try {
       await this._hass.callService(d, s, { ...(c.data || {}), entity_id: c.entity });
@@ -3736,11 +3754,10 @@ class HoldButtonCard extends HTMLElement {
       error = err;
     }
     this._busy = false;
-    window.dispatchEvent(new CustomEvent('haptic', { detail: error ? 'failure' : 'success' }));
-    // A small pop as it turns green (or red).
-    this._card.classList.add('pop');
-    setTimeout(() => this._card.classList.remove('pop'), 180);
     if (error) {
+      window.dispatchEvent(new CustomEvent('haptic', { detail: 'failure' }));
+      pop();
+      this._haIcon.setAttribute('icon', this._icon);
       this._drain(300);
       this._flash(`Didn't work: ${error.message || error}`, 'err', 10000);
     } else {
