@@ -20,6 +20,10 @@
  *                                   (page: main, all or history), stored by the Hearth integration.
  *   custom:heating-house-card       A two-storey house showing each floor's average
  *                                   temperature, with the outside temperature beside it.
+ *   custom:floor-plan-card          Each floor drawn from above with every room's temperature and
+ *                                   dew point, windows and doors, lights and heating; tapping a
+ *                                   room opens its 24-hour graph, thermostat, lights and the rest.
+ *                                   The house itself (shapes, entities) is all in the card config.
  *
  *   The thermostat card's temperature (or a compact tile) opens a day graph of the
  *   room's temperature, humidity and heating, like Tado's.
@@ -30,7 +34,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.17.1';
+const HC_VERSION = '0.18.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -515,6 +519,7 @@ class HeatingThermostatCard extends HTMLElement {
     if (!this._hass || !this._cfg || !this.shadowRoot) return;
     this._win = windowState(this._hass, this._cfg, this._stateObj());
     if (this._cfg.compact) return this._renderMini();
+    if (this._cfg.row) return this._renderRow();
     const s = this._stateObj();
     const name = esc(this._cfg.name || (s && s.attributes.friendly_name || this._cfg.entity).replace(/ Thermostat$/, ''));
     if (!s || s.state === 'unavailable' || s.state === 'unknown') {
@@ -687,6 +692,60 @@ class HeatingThermostatCard extends HTMLElement {
 
   // Compact tile: with the graph on, the name opens the schedule and the rest of
   // the tile opens the graph; without it, the whole tile opens the schedule.
+  /* row: a one-line thermostat (name, status, − / +) for a room sheet */
+  _renderRow() {
+    const s = this._stateObj();
+    const name = esc(this._cfg.name || ((s && s.attributes.friendly_name) || this._cfg.entity).replace(/ Thermostat$/, ''));
+    const note = this._cfg.note ? `<small>${esc(this._cfg.note)}</small>` : '';
+    if (!s || s.state === 'unavailable' || s.state === 'unknown') {
+      this.shadowRoot.innerHTML = `<style>${BASE_CSS}${ROW_CSS}</style>
+        <div class="trow"><div class="tr"><div class="tn"><b>${name}</b><small>Thermostat unavailable</small>${note}</div></div></div>`;
+      return;
+    }
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${ROW_CSS}</style>
+      <div class="trow"><div class="tr">
+        <div class="tn"><b>${name}</b><span class="pill"></span><small class="tst"></small>${note}</div>
+        <div class="pm"><button class="dn" aria-label="Cooler">−</button><output aria-live="polite"></output><button class="up" aria-label="Warmer">+</button></div>
+      </div><button class="back" hidden>Back to schedule</button></div>`;
+    const r = this.shadowRoot;
+    r.querySelector('.dn').addEventListener('click', () => this._nudge(-1));
+    r.querySelector('.up').addEventListener('click', () => this._nudge(1));
+    r.querySelector('.back').addEventListener('click', () => this._miniBackToSchedule());
+    this._updateRow(this._shownIdx());
+  }
+
+  _updateRow(idx) {
+    const r = this.shadowRoot;
+    const row = r.querySelector('.trow');
+    if (!row || !r.querySelector('output')) return;
+    const g = this._geom();
+    const s = this._stateObj();
+    const ovr = this._overrideActive();
+    const win = this._win || { paused: false, opening: false };
+    const heating = s.state === 'heat' && s.attributes.hvac_action === 'heating';
+    row.classList.toggle('man', ovr);
+    const pill = r.querySelector('.pill');
+    let p = ['', idx === 0 ? 'Off' : 'Idle'];
+    if (ovr) p = ['m', 'Manual'];
+    else if (idx !== 0 && win.paused) p = ['w', 'Paused'];
+    else if (idx !== 0 && heating) p = ['h', 'Heating'];
+    pill.className = `pill ${p[0]}`;
+    pill.textContent = p[1];
+    r.querySelector('output').textContent = idx === 0 ? 'Off' : deg(this._temp(idx));
+    r.querySelector('.dn').disabled = idx === 0;
+    r.querySelector('.up').disabled = idx === g.n - 1;
+    let st;
+    if (win.paused && idx !== 0) st = `<span class="air">${esc(openNames(win.open))} open: heating paused</span>`;
+    else if (win.opening && idx !== 0)
+      st = `<span class="air">${esc(openNames(win.open))} open${win.pauseAt === null ? '' : ` · pauses in <span class="cd">${mss(win.pauseAt - Date.now())}</span>`}</span>`;
+    else if (ovr) {
+      const w = schedWord(modeOf(this._hass, this._cfg)).replace('On schedule', 'schedule');
+      st = `Manual until <b>${clock(this._overrideEnd())}</b>, then back to the ${esc(w)}`;
+    } else st = this._statusLine(this._schedNow()) || '';
+    r.querySelector('.tst').innerHTML = st;
+    r.querySelector('.back').hidden = !ovr;
+  }
+
   _miniNameHtml(name) {
     const nameLink = this._cfg.schedule_path && graphSources(this._cfg);
     return nameLink
@@ -847,6 +906,7 @@ class HeatingThermostatCard extends HTMLElement {
 
   _updateDial(idx) {
     if (this._cfg.compact) return this._updateMini(idx);
+    if (this._cfg.row) return this._updateRow(idx);
     const root = this.shadowRoot;
     const g = this._geom();
     const ovr = this._overrideActive();
@@ -2904,6 +2964,887 @@ const HOUSE_CSS = `
   .otemp { font-size: 32px; font-weight: 500; }
   .olbl { font-size: 11px; fill: var(--secondary-text-color); }
 `;
+
+const ROW_CSS = `
+  :host { display: block; }
+  .trow { border: 1px solid var(--hc-line); border-radius: 12px; padding: 10px 12px; }
+  .trow.man { border-color: var(--hc-amber); }
+  .tr { display: flex; align-items: center; gap: 10px; }
+  .tn { flex: 1; min-width: 0; }
+  .tn b { font-weight: 500; font-size: 14.5px; }
+  .tn small { display: block; color: var(--secondary-text-color); font-size: 12.5px; line-height: 1.35; }
+  .tn small b { font-size: inherit; color: var(--primary-text-color); }
+  .air { color: var(--hc-air); }
+  .pill { font-size: 11.5px; padding: 1px 7px; border-radius: 999px; background: var(--hc-track); color: var(--secondary-text-color); margin-left: 6px; vertical-align: 1px; white-space: nowrap; }
+  .pill.h { background: color-mix(in srgb, var(--hc-heat) 25%, transparent); color: var(--hc-heat); }
+  .pill.m { background: var(--hc-amber); color: #1c1d20; }
+  .pill.w { background: var(--hc-air); color: var(--hc-on-air); }
+  .pm { display: flex; align-items: center; gap: 4px; flex: none; }
+  .pm button { width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hc-line); background: transparent; font-size: 20px; line-height: 1; padding: 0; }
+  .pm output { min-width: 3em; text-align: center; font-size: 20px; font-variant-numeric: tabular-nums; }
+  .back { margin-top: 8px; width: 100%; min-height: 40px; border-radius: 10px; border: 1px solid var(--hc-amber); background: transparent; color: var(--hc-amber); font-size: 14px; }
+  .back[hidden] { display: none; }
+`;
+
+/* ======================================================================
+ * Floor plan card: each floor drawn from above, with every room's temperature
+ * and dew point, windows and doors in the walls, lights and heating; tapping
+ * a room opens its sheet (24-hour graph, thermostat, lights, openings).
+ *
+ * Everything about the house (shapes, positions, entities) comes from the
+ * card's config; the code knows nothing about any particular house.
+ * ==================================================================== */
+
+const dewPoint = (t, rh) => {
+  if (!(rh > 0) || !Number.isFinite(t)) return NaN;
+  const a = 17.62;
+  const b = 243.12;
+  const g = Math.log(rh / 100) + (a * t) / (b + t);
+  return (b * g) / (a - g);
+};
+const f1 = (x) => (Number.isFinite(x) ? x.toFixed(1) : '–');
+const FP_FLAME = 'M0-15c2 5 9 9 9 17a9 9 0 0 1-18 0c0-4 2-6 4-8 0 4 2 5 4 5 0-5-2-9 1-14z';
+const FP_DROP = 'M0-14C5-6 9-1 9 4a9 9 0 0 1-18 0c0-5 4-10 9-18z'; // spans x -9..9, y -14..13
+const BAD = ['unavailable', 'unknown'];
+
+// "70,225 118,225" or [[70,225],[118,225]] -> [[70,225],[118,225]]
+function fpPoints(p) {
+  if (Array.isArray(p)) return p.map((q) => [Number(q[0]), Number(q[1])]);
+  const n = String(p || '').trim().split(/[\s,]+/).map(Number);
+  const out = [];
+  for (let i = 0; i + 1 < n.length; i += 2) out.push([n[i], n[i + 1]]);
+  return out;
+}
+const fpPts = (p) => p.map((q) => q.join(',')).join(' ');
+const fpBox = (p) => {
+  const xs = p.map((q) => q[0]);
+  const ys = p.map((q) => q[1]);
+  return [Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)];
+};
+const fpList = (v) => (Array.isArray(v) ? v : v ? [v] : []);
+const fpEnt = (e) => (typeof e === 'string' ? { entity: e } : e || {});
+
+class FloorPlanCard extends HTMLElement {
+  static getStubConfig() {
+    return {
+      floors: [
+        {
+          name: 'Ground floor',
+          view_box: [0, 0, 400, 300],
+          outline: '0,0 400,0 400,300 0,300',
+          rooms: [{ name: 'Living Room', shape: '0,0 400,0 400,300 0,300', temperature: '', humidity: '' }],
+        },
+      ],
+    };
+  }
+
+  setConfig(config) {
+    if (!config || !Array.isArray(config.floors) || !config.floors.length)
+      throw new Error('Set "floors", each with "view_box", "outline" and "rooms"');
+    const thermostats = config.thermostats || {};
+    const floors = config.floors.map((f, fi) => {
+      const vb = (Array.isArray(f.view_box) ? f.view_box : String(f.view_box || '').split(/[\s,]+/)).map(Number);
+      if (vb.length !== 4 || vb.some((v) => !Number.isFinite(v)) || vb[2] <= 0 || vb[3] <= 0)
+        throw new Error(`Floor ${fi + 1}: "view_box" must be [x, y, width, height]`);
+      const u = vb[2] / 414; // sizes below are for a plan about 414 units wide
+      const rooms = (f.rooms || []).map((r, ri) => {
+        const shape = fpPoints(r.shape);
+        if (shape.length < 3) throw new Error(`Floor ${fi + 1}, room ${ri + 1}: "shape" needs at least 3 points`);
+        const box = fpBox(shape);
+        if (r.thermostat && !thermostats[r.thermostat]) throw new Error(`Room "${r.name}": no thermostat called "${r.thermostat}" under "thermostats"`);
+        return {
+          ...r,
+          id: `r${fi}_${ri}`,
+          fi,
+          name: r.name || `Room ${ri + 1}`,
+          shape,
+          box: r.text_box ? r.text_box.map(Number) : box,
+          at: r.text_at ? r.text_at.map(Number) : [(box[0] + box[2]) / 2, (box[1] + box[3]) / 2],
+          size: Number(r.size) || 40 * u,
+          lampAt: r.lamp_at || [box[0] + 30 * u, box[1] + 30 * u],
+          flameAt: r.flame_at || [box[2] - 30 * u, box[1] + 30 * u],
+          lights: fpList(r.lights).map(fpEnt),
+          openings: fpList(r.openings).map((o) => ({ ...fpEnt(o), at: (o.at || []).map(Number) })),
+          entities: fpList(r.entities).map(fpEnt),
+        };
+      });
+      return {
+        name: f.name || (fi === 0 ? 'Ground floor' : `Floor ${fi + 1}`),
+        vb,
+        u,
+        outline: fpPoints(f.outline),
+        stairs: fpList(f.stairs).filter(Array.isArray),
+        hatched: fpList(f.hatched).filter(Array.isArray),
+        rooms,
+      };
+    });
+    this._cfg = { second_line: 'dew_point', color_by: 'none', show_names: false, ...config, thermostats };
+    this._floors = floors;
+    this._rooms = floors.flatMap((f) => f.rooms);
+    const tIds = Object.values(thermostats).flatMap((t) => [t.entity, t.heating]);
+    this._ids = [
+      config.outside, config.outside_humidity, config.weather,
+      ...tIds,
+      ...this._rooms.flatMap((r) => [r.temperature, r.humidity, ...r.lights.map((l) => l.entity), ...r.openings.map((o) => o.entity)]),
+    ].filter(Boolean);
+    if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    this._sig = null;
+    if (this._hass) this._render();
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._dlg) this._dlg.update(hass);
+    if (!this._cfg) return;
+    // Home Assistant replaces a state object whenever it changes.
+    const now = this._ids.map((id) => hass.states[id]);
+    if (this._sig && now.every((s, i) => s === this._sig[i])) return;
+    this._sig = now;
+    this._render();
+  }
+
+  connectedCallback() {
+    // Open windows show how long they've been open; refresh once a minute.
+    this._tick = setInterval(() => this._hass && this._render(), 60000);
+    if (this._hass && this._cfg) this._render();
+  }
+
+  disconnectedCallback() {
+    clearInterval(this._tick);
+    if (this._ro) this._ro.disconnect();
+    this._ro = null;
+    if (this._dlg) this._dlg.close(); // e.g. after going to another view
+  }
+
+  getCardSize() {
+    return 9;
+  }
+
+  getGridOptions() {
+    return { columns: 'full' };
+  }
+
+  /* readings */
+  _num(id, attr) {
+    const s = id && this._hass.states[id];
+    if (!s) return NaN;
+    if (attr !== undefined) return Number(s.attributes[attr]);
+    return BAD.includes(s.state) ? NaN : Number(s.state);
+  }
+
+  _reading(r) {
+    if (!r.temperature) return null;
+    const s = this._hass.states[r.temperature];
+    const climate = isClimate(r.temperature);
+    const t = climate ? this._num(r.temperature, 'current_temperature') : this._num(r.temperature);
+    let rh = NaN;
+    if (r.humidity) rh = isClimate(r.humidity) ? this._num(r.humidity, 'current_humidity') : this._num(r.humidity);
+    else if (climate) rh = this._num(r.temperature, 'current_humidity');
+    const off = !s || BAD.includes(s.state) || !Number.isFinite(t);
+    return { t: off ? NaN : t, rh, dp: off ? NaN : dewPoint(t, rh), off, since: s ? new Date(s.last_changed) : null };
+  }
+
+  _thermo(r) {
+    return r.thermostat ? this._cfg.thermostats[r.thermostat] : null;
+  }
+
+  _heating(r) {
+    const t = this._thermo(r);
+    if (!t) return false;
+    const id = t.heating || t.entity;
+    const s = id && this._hass.states[id];
+    if (!s) return false;
+    return isClimate(id) ? s.attributes.hvac_action === 'heating' : s.state === 'on' || s.state === 'heating';
+  }
+
+  _lightsOn(r) {
+    return r.lights.some((l) => {
+      const s = this._hass.states[l.entity];
+      return s && s.state === 'on';
+    });
+  }
+
+  _counts(r) {
+    return r.temperature && r.average !== false;
+  }
+
+  // The average dew point of the other rooms that count towards the averages.
+  _houseDp(except) {
+    const v = this._rooms.filter((r) => r !== except && this._counts(r)).map((r) => this._reading(r).dp).filter(Number.isFinite);
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN;
+  }
+
+  _floorAvg(f) {
+    const v = f.rooms.filter((r) => this._counts(r)).map((r) => this._reading(r).t).filter(Number.isFinite);
+    return v.length ? v.reduce((a, b) => a + b, 0) / v.length : NaN;
+  }
+
+  _openSince(o) {
+    const s = o.entity && this._hass.states[o.entity];
+    return s && s.state === 'on' ? new Date(s.last_changed).getTime() : null;
+  }
+
+  /* drawing */
+  _tempCol(t, fill) {
+    const h = tempHue(t).toFixed(0);
+    return fill ? `hsl(${h} 70% 50% / .32)` : `color-mix(in srgb, hsl(${h} 85% 58%) 72%, var(--primary-text-color))`;
+  }
+
+  _roomFill(r, rd) {
+    const by = this._cfg.color_by;
+    if (by === 'temperature' && rd && Number.isFinite(rd.t)) return this._tempCol(rd.t, true);
+    if (by === 'damp' && rd && Number.isFinite(rd.dp)) {
+      const e = rd.dp - this._houseDp(r);
+      if (e > 1) return `hsl(212 85% 58% / ${Math.min(0.62, 0.08 + (e - 1) * 0.12).toFixed(2)})`;
+    }
+    if (this._heating(r)) return 'color-mix(in srgb, var(--hc-heat) 18%, var(--fp-room))';
+    return 'var(--fp-room)';
+  }
+
+  _roomSvg(r, f) {
+    const c = this._cfg;
+    const u = f.u;
+    const rd = this._reading(r);
+    const [cx, cy] = r.at;
+    const sub = c.second_line;
+    const showSub = rd && sub !== 'none';
+    const showName = c.show_names && r.show_name !== false;
+    const nameFs = Number(r.name_size) || 30 * u;
+    const subFs = 31 * u;
+    const parts = [showName ? nameFs : 0, rd ? r.size : 0, showSub ? subFs : 0].filter(Boolean);
+    const steps = parts.slice(1).map((h, i) => 0.64 * (parts[i] + h) + 2 * u);
+    let y = cy - steps.reduce((a, b) => a + b, 0) / 2;
+    let k = 0;
+    let txt = '';
+    if (showName) {
+      txt += `<text class="n" x="${cx}" y="${y}" style="font-size:${nameFs}px">${esc(r.label || r.name)}</text>`;
+      y += steps[k++] || 0;
+    }
+    if (rd) {
+      const col = c.color_by === 'temperature' && Number.isFinite(rd.t) ? this._tempCol(rd.t) : 'var(--primary-text-color)';
+      txt += `<text class="t" x="${cx}" y="${y}" style="font-size:${r.size}px;fill:${col}">${rd.off ? '–' : `${f1(rd.t)}°`}</text>`;
+      y += steps[k++] || 0;
+      if (showSub) {
+        const v = rd.off ? 'offline' : sub === 'humidity' ? (Number.isFinite(rd.rh) ? `${Math.round(rd.rh)}%` : '–') : `${f1(rd.dp)}°`;
+        const damp = !rd.off && rd.dp - this._houseDp(r) > 2;
+        const drop = rd.off ? '' : `<path class="drop" d="${FP_DROP}"/>`;
+        txt += `<g class="sub${damp ? ' damp' : ''}" data-cx="${cx}" data-cy="${y}" data-fs="${subFs}">${drop}<text class="s" style="font-size:${subFs}px">${v}</text></g>`;
+      }
+    }
+    if (txt) txt = `<g class="tx" data-cx="${cx}" data-cy="${cy}">${txt}</g>`;
+    const lamp = this._lightsOn(r) ? `<circle class="lamp" cx="${r.lampAt[0]}" cy="${r.lampAt[1]}" r="${11 * u}"/>` : '';
+    const flame = this._heating(r)
+      ? `<path class="flame" transform="translate(${r.flameAt[0]} ${r.flameAt[1] + 3 * u}) scale(${1.15 * u})" d="${FP_FLAME}"/>`
+      : '';
+    const lbl = `${r.name}${rd ? `, ${rd.off ? 'sensor offline' : `${f1(rd.t)} degrees`}` : ''}${this._heating(r) ? ', heating' : ''}${
+      this._lightsOn(r) ? ', a light is on' : ''
+    }`;
+    return `<g class="room${this._sel === r.id ? ' sel' : ''}" data-id="${r.id}" tabindex="0" role="button" aria-label="${esc(lbl)}">
+      <polygon class="bg" points="${fpPts(r.shape)}" style="fill:${this._roomFill(r, rd)};stroke-width:${3 * u}px"/>${lamp}${flame}${txt}</g>`;
+  }
+
+  _floorSvg(f) {
+    const u = f.u;
+    let s = '';
+    for (const [x, y, w, h] of f.hatched)
+      s += `<rect class="hatch" x="${x}" y="${y}" width="${w}" height="${h}" style="stroke-width:${2 * u}px"/>`;
+    s += f.rooms.map((r) => this._roomSvg(r, f)).join('');
+    for (const [x1, x2, y1, y2] of f.stairs)
+      for (let y = y1; y <= y2 + 0.01; y += 15 * u)
+        s += `<line class="stairs" x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" style="stroke-width:${2 * u}px"/>`;
+    if (f.outline.length > 2) s += `<polygon class="outline" points="${fpPts(f.outline)}" style="stroke-width:${11 * u}px"/>`;
+    for (const r of f.rooms)
+      r.openings.forEach((o, i) => {
+        if (o.at.length !== 4) return;
+        const open = this._openSince(o) !== null;
+        const [x1, y1, x2, y2] = o.at;
+        s += `<line class="win${o.door ? ' door' : ''}${open ? ' open' : ''}" data-id="${r.id}-${i}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" style="stroke-width:${(open ? 17 : 11) * u}px"/>`;
+      });
+    const vb = f.vb.join(' ');
+    return `<svg viewBox="${vb}" role="group" aria-label="${esc(f.name)}" style="--fp-glow:${7 * u}px">
+      <defs><pattern id="fph" width="${14 * u}" height="${14 * u}" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><line x1="0" y1="0" x2="0" y2="${14 * u}" class="hl" stroke-width="${2 * u}"/></pattern></defs>${s}</svg>`;
+  }
+
+  _render() {
+    if (!this._hass || !this._cfg || !this.shadowRoot) return;
+    const c = this._cfg;
+    const hass = this._hass;
+    const w = c.weather && hass.states[c.weather];
+    const outT = c.outside ? this._num(c.outside) : w ? Number(w.attributes.temperature) : NaN;
+    const outH = c.outside_humidity ? this._num(c.outside_humidity) : w ? Number(w.attributes.humidity) : NaN;
+    const cond = w ? w.state : null;
+    const outDp = dewPoint(outT, outH);
+    const showOut = c.outside || c.weather;
+
+    const caps = this._floors.map((f) => {
+      const a = this._floorAvg(f);
+      const n = f.rooms.filter((r) => this._heating(r)).map((r) => r.thermostat);
+      const heatN = new Set(n).size;
+      const col = c.color_by === 'temperature' && Number.isFinite(a) ? this._tempCol(a) : 'var(--primary-text-color)';
+      return `<div class="cap"><span>${esc(f.name)} <b style="color:${col}">${f1(a)}°</b></span>${heatN ? `<span class="hn">· ${heatN} heating</span>` : ''}</div>`;
+    });
+    const anyDoor = this._rooms.some((r) => r.openings.some((o) => o.door && o.entity));
+    const anyWin = this._rooms.some((r) => r.openings.some((o) => !o.door && o.entity));
+    let key = `<div class="legend">${c.thermostats && Object.keys(c.thermostats).length ? '<span><i class="kh"></i>Heating</span>' : ''}${
+      this._rooms.some((r) => r.lights.length) ? '<span><i class="kl"></i>Light on</span>' : ''
+    }${anyWin ? '<span><i class="kw"></i>Window open</span>' : ''}${anyDoor ? '<span><i class="kd"></i>Door open</span>' : ''}</div>`;
+    if (c.color_by === 'temperature')
+      key += `<div class="scale" style="background:linear-gradient(90deg,${[15, 17, 18, 19, 20, 21, 22, 24]
+        .map((t) => `hsl(${tempHue(t).toFixed(0)} 70% 50%)`)
+        .join(',')})"></div><div class="sl"><span>15°</span><span>18°</span><span>20°</span><span>22°</span><span>24°</span></div>`;
+    else if (c.color_by === 'damp') key += `<div class="legend"><span><i class="kdamp"></i>Dew point above the rest of the house</span></div>`;
+
+    const focused = this.shadowRoot.activeElement && this.shadowRoot.activeElement.dataset ? this.shadowRoot.activeElement.dataset.id : null;
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${FLOOR_CSS}</style>
+      <ha-card>
+        ${showOut ? `<div class="out">
+          <svg class="wx" viewBox="-24 -24 48 48" aria-hidden="true">${WX[WX_OF[cond] || 'cloud']}</svg>
+          <div class="ot"><b>${f1(outT)}°</b><small>Outside${cond && WX_TEXT[cond] ? ` · ${WX_TEXT[cond]}` : ''}</small></div>
+          <div class="od">${Number.isFinite(outH) ? `Humidity <b>${Math.round(outH)}%</b><br>` : ''}${Number.isFinite(outDp) ? `Dew point <b>${f1(outDp)}°</b>` : ''}</div>
+        </div>` : ''}
+        <div class="plans" style="grid-template-columns:repeat(${this._floors.length},minmax(0,1fr))">
+          ${this._floors.map((f, i) => `<div class="fl">${this._floorSvg(f)}${caps[i]}</div>`).join('')}
+        </div>
+        ${key}
+      </ha-card>`;
+    const root = this.shadowRoot;
+    root.querySelectorAll('.room').forEach((g) => {
+      g.addEventListener('click', () => this._open(g.dataset.id));
+      g.addEventListener('keydown', (e) => {
+        if (e.key !== 'Enter' && e.key !== ' ') return;
+        e.preventDefault();
+        this._open(g.dataset.id);
+      });
+    });
+    if (focused) {
+      const g = root.querySelector(`.room[data-id="${focused}"]`);
+      if (g) g.focus({ preventScroll: true });
+    }
+    this._layout();
+    // getBBox is empty while the card is hidden (another tab): lay out again once it shows.
+    if (!this._ro) {
+      this._ro = new ResizeObserver(() => this._laidOut === false && this._layout());
+      this._ro.observe(this);
+    }
+  }
+
+  // Put each drop beside its number, measured, and shrink any room's writing that
+  // would come within a margin of its walls.
+  _layout() {
+    const root = this.shadowRoot;
+    const svgs = [...root.querySelectorAll('.fl > svg')];
+    if (!svgs.length || !svgs[0].getBoundingClientRect().width) {
+      this._laidOut = false;
+      return;
+    }
+    this._laidOut = true;
+    for (const g of root.querySelectorAll('.sub')) {
+      const t = g.querySelector('text');
+      const d = g.querySelector('path');
+      const cx = +g.dataset.cx;
+      const cy = +g.dataset.cy;
+      const fs = +g.dataset.fs;
+      t.setAttribute('y', (cy + 0.355 * fs).toFixed(1)); // puts the digits' middle on cy
+      const len = t.getComputedTextLength();
+      if (!d) {
+        t.setAttribute('x', (cx - len / 2).toFixed(1));
+        continue;
+      }
+      const s = (0.76 * fs) / 27;
+      const dw = 18 * s;
+      const gap = 0.16 * fs;
+      const x0 = cx - (dw + gap + len) / 2;
+      d.setAttribute('transform', `translate(${(x0 + dw / 2).toFixed(1)} ${(cy + 0.5 * s).toFixed(1)}) scale(${s.toFixed(3)})`);
+      t.setAttribute('x', (x0 + dw + gap).toFixed(1));
+    }
+    for (const g of root.querySelectorAll('.room')) {
+      const tx = g.querySelector('.tx');
+      if (!tx) continue;
+      tx.removeAttribute('transform');
+      const r = this._rooms.find((x) => x.id === g.dataset.id);
+      const u = this._floors[r.fi].u;
+      const [x1, y1, x2, y2] = r.box;
+      const cx = +tx.dataset.cx;
+      const cy = +tx.dataset.cy;
+      const b = tx.getBBox();
+      if (!b.width) continue;
+      const m = 14 * u;
+      const hx = Math.max(cx - b.x, b.x + b.width - cx);
+      const hy = Math.max(cy - b.y, b.y + b.height - cy);
+      const k = Math.min(1, (Math.min(cx - x1, x2 - cx) - m) / hx, (Math.min(cy - y1, y2 - cy) - m) / hy);
+      if (k < 1) tx.setAttribute('transform', `translate(${cx} ${cy}) scale(${Math.max(0.2, k).toFixed(3)}) translate(${-cx} ${-cy})`);
+    }
+  }
+
+  _open(id) {
+    const r = this._rooms.find((x) => x.id === id);
+    if (!r) return;
+    if (this._dlg) this._dlg.close();
+    this._sel = id;
+    this._render();
+    const dlg = document.createElement('floor-plan-room-dialog');
+    this._dlg = dlg;
+    dlg.addEventListener('closed', () => {
+      if (this._dlg !== dlg) return;
+      this._dlg = null;
+      this._sel = null;
+      this._render();
+      const g = this.shadowRoot.querySelector(`.room[data-id="${id}"]`);
+      if (g) g.focus({ preventScroll: true });
+    });
+    dlg.show(this._hass, this, r);
+  }
+
+  // More info opens from the card (inside Home Assistant), after the sheet closes.
+  _moreInfo(entityId) {
+    if (this._dlg) this._dlg.close();
+    this.dispatchEvent(new CustomEvent('hass-more-info', { detail: { entityId }, bubbles: true, composed: true }));
+  }
+}
+
+const FLOOR_CSS = `
+  :host {
+    display: block;
+    --fp-room: color-mix(in srgb, var(--primary-text-color) 7%, var(--ha-card-background, var(--card-background-color, #1c1c1c)));
+    --fp-wall: color-mix(in srgb, var(--primary-text-color) 52%, transparent);
+    --fp-glass: #9cc3dc;
+    --fp-door: #c4a27a;
+    --fp-lamp: #ffd54f;
+  }
+  ha-card { padding: 12px 10px 10px; gap: 0; }
+  .out { display: flex; align-items: center; gap: 10px; padding: 0 6px 10px; border-bottom: 1px solid var(--hc-line); }
+  .out .wx { width: 34px; height: 34px; flex: none; fill: none; stroke: var(--primary-text-color); stroke-opacity: .85; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+  .out .wx .fillbg { fill: var(--ha-card-background, var(--card-background-color, #1c1c1c)); }
+  .ot { display: flex; flex-direction: column; line-height: 1.25; }
+  .ot b { font-size: 26px; font-weight: 500; line-height: 1; }
+  .ot small, .od { color: var(--secondary-text-color); font-size: 12.5px; }
+  .od { margin-left: auto; text-align: right; line-height: 1.35; }
+  .od b { font-size: 14px; font-weight: 500; color: var(--primary-text-color); }
+  .plans { display: grid; gap: 8px; margin-top: 10px; }
+  .fl > svg { display: block; width: 100%; height: auto; overflow: visible; }
+  .cap { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: center; gap: 0 6px; margin-top: 4px; font-size: 12.5px; color: var(--secondary-text-color); text-align: center; }
+  .cap span { white-space: nowrap; }
+  .cap b { font-size: 16px; font-weight: 500; }
+  .cap .hn { color: var(--hc-heat); }
+  .room { cursor: pointer; -webkit-tap-highlight-color: transparent; outline: none; }
+  .room .bg { stroke: var(--fp-wall); stroke-linejoin: round; transition: fill .25s; }
+  .room:hover .bg { stroke: color-mix(in srgb, var(--primary-text-color) 80%, transparent); }
+  .room:focus-visible .bg, .room.sel .bg { stroke: var(--primary-color, #03a9f4); stroke-width: 6px !important; }
+  .outline { fill: none; stroke: var(--fp-wall); stroke-linejoin: round; pointer-events: none; }
+  .stairs { stroke: var(--fp-wall); stroke-opacity: .55; pointer-events: none; }
+  .hatch { fill: url(#fph); stroke: var(--fp-wall); stroke-opacity: .6; pointer-events: none; }
+  .hl { stroke: var(--fp-wall); stroke-opacity: .5; }
+  .win { stroke: var(--fp-glass); stroke-linecap: butt; pointer-events: none; }
+  .win.door { stroke: var(--fp-door); }
+  .win.open { stroke: var(--hc-air); filter: drop-shadow(0 0 var(--fp-glow) var(--hc-air)); }
+  .win.door.open { stroke: var(--hc-amber); filter: drop-shadow(0 0 var(--fp-glow) var(--hc-amber)); }
+  text { font-family: inherit; pointer-events: none; }
+  .t { font-weight: 500; text-anchor: middle; dominant-baseline: middle; }
+  .n { fill: var(--secondary-text-color); text-anchor: middle; dominant-baseline: middle; }
+  .s { fill: var(--secondary-text-color); text-anchor: start; dominant-baseline: alphabetic; }
+  .sub.damp .s { fill: var(--hc-hum); font-weight: 700; }
+  .drop { fill: var(--hc-hum); opacity: .85; pointer-events: none; }
+  .sub.damp .drop { opacity: 1; }
+  .lamp { fill: var(--fp-lamp); filter: drop-shadow(0 0 var(--fp-glow) var(--fp-lamp)); pointer-events: none; }
+  .flame { fill: var(--hc-heat); pointer-events: none; }
+  .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; justify-content: center; margin-top: 8px; font-size: 12px; color: var(--secondary-text-color); }
+  .legend span { white-space: nowrap; }
+  .legend i { display: inline-block; width: 10px; height: 10px; border-radius: 50%; margin-right: 5px; vertical-align: -1px; }
+  .legend .kh { background: var(--hc-heat); }
+  .legend .kl { background: var(--fp-lamp); }
+  .legend .kw, .legend .kd { width: 14px; height: 5px; border-radius: 1px; vertical-align: 2px; background: var(--hc-air); box-shadow: 0 0 6px var(--hc-air); }
+  .legend .kd { background: var(--hc-amber); box-shadow: 0 0 6px var(--hc-amber); }
+  .legend .kdamp { background: hsl(212 85% 58% / .35); }
+  .scale { height: 6px; border-radius: 3px; margin: 8px 6px 0; }
+  .sl { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--secondary-text-color); margin: 2px 6px 0; }
+  @media (prefers-reduced-motion: reduce) { .room .bg { transition: none; } }
+`;
+
+/* The sheet a room opens: readings, a 24-hour graph, thermostat, lights, windows and the rest. */
+class FloorPlanRoomDialog extends HTMLElement {
+  show(hass, card, room) {
+    this._hass = hass;
+    this._card = card;
+    this._room = room;
+    this.attachShadow({ mode: 'open' });
+    this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}${FP_SHEET_CSS}</style>
+      <div class="scrim"></div>
+      <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(room.name)}">
+        <div class="top"><div><div class="ttl">${esc(room.name)}</div><div class="fln">${esc(card._floors[room.fi].name)}</div></div>
+          <button class="x" aria-label="Close">${icon('close')}</button></div>
+        <div class="head"></div>
+        <div class="graph"></div>
+        <div class="therm"></div>
+        <div class="rest"></div>
+      </div>`;
+    const r = this.shadowRoot;
+    r.querySelector('.scrim').addEventListener('click', () => this.close());
+    r.querySelector('.x').addEventListener('click', () => this.close());
+    this._onKey = (e) => e.key === 'Escape' && this.close();
+    document.addEventListener('keydown', this._onKey);
+    r.querySelector('.rest').addEventListener('click', (e) => this._click(e));
+    r.querySelector('.graph').addEventListener('click', (e) => {
+      if (e.target.closest('.more')) this._moreHistory();
+    });
+    const t = card._thermo(room);
+    if (t) {
+      const el = document.createElement('heating-thermostat-card');
+      const { heating, demand, ...tc } = t;
+      el.setConfig({ mode_entity: card._cfg.mode_entity, ...tc, row: true, note: room.thermostat_note });
+      r.querySelector('.therm').innerHTML = '<h4>Heating</h4>';
+      r.querySelector('.therm').appendChild(el);
+      this._th = el;
+    }
+    document.body.appendChild(this);
+    if (this._th) this._th.hass = hass;
+    this._render();
+    this._loadGraph();
+    this._tick = setInterval(() => this._render(), 30000);
+    r.querySelector('.x').focus();
+  }
+
+  update(hass) {
+    const old = this._hass;
+    this._hass = hass;
+    if (this._th) this._th.hass = hass;
+    const ids = this._ids();
+    if (ids.some((id) => old.states[id] !== hass.states[id])) this._render();
+  }
+
+  close() {
+    clearInterval(this._tick);
+    document.removeEventListener('keydown', this._onKey);
+    if (this._ro) this._ro.disconnect();
+    this.remove();
+    this.dispatchEvent(new Event('closed'));
+  }
+
+  _ids() {
+    const r = this._room;
+    return [r.temperature, r.humidity, ...r.lights.map((l) => l.entity), ...r.openings.map((o) => o.entity), ...r.entities.map((e) => e.entity)].filter(Boolean);
+  }
+
+  _name(id, given) {
+    if (given) return given;
+    const s = this._hass.states[id];
+    let n = String((s && s.attributes.friendly_name) || id);
+    const room = this._room.name;
+    if (n.toLowerCase().startsWith(`${room.toLowerCase()} `) && n.length > room.length + 1) n = n.slice(room.length + 1);
+    return n.charAt(0).toUpperCase() + n.slice(1);
+  }
+
+  _stateText(id) {
+    const s = this._hass.states[id];
+    if (!s) return 'Not found';
+    if (this._hass.formatEntityState) return this._hass.formatEntityState(s);
+    const unit = s.attributes.unit_of_measurement;
+    return unit ? `${s.state} ${unit}` : s.state;
+  }
+
+  _render() {
+    const card = this._card;
+    const room = this._room;
+    const rd = card._reading(room);
+    const r = this.shadowRoot;
+    let head = '';
+    if (rd && rd.off) {
+      head = `<p class="warn off">The room's temperature sensor has been unavailable${rd.since ? ` since ${clock(rd.since)}` : ''}.</p>`;
+    } else if (rd) {
+      head = `<div class="big"><b>${f1(rd.t)}°</b>${Number.isFinite(rd.rh) ? `<span>Humidity <em>${Math.round(rd.rh)}%</em></span>` : ''}${
+        Number.isFinite(rd.dp) ? `<span>Dew point <em>${f1(rd.dp)}°</em></span>` : ''
+      }</div>`;
+      if (room.compare_dew_point && Number.isFinite(rd.dp)) {
+        const e = rd.dp - card._houseDp(room);
+        if (Number.isFinite(e))
+          head +=
+            e > 2
+              ? `<p class="warn">Dew point ${f1(e)}° above the other rooms.</p>`
+              : `<p class="cmp">Dew point ${e >= 0 ? `${f1(e)}° above` : `${f1(-e)}° below`} the other rooms.</p>`;
+      }
+    } else head = '<p class="empty">No temperature sensor in this room.</p>';
+    r.querySelector('.head').innerHTML = head;
+    if (!rd) r.querySelector('.graph').innerHTML = '';
+    else if (!r.querySelector('.graph .fig')) {
+      r.querySelector('.graph').innerHTML = `<div class="gl"><span><i class="lt"></i>Temperature</span>${
+        room.humidity || isClimate(room.temperature) ? '<span><i class="ld"></i>Dew point</span>' : ''
+      }${card._thermo(room) ? '<span><i class="lb"></i>Heating</span>' : ''}<button class="more">Last 10 days ${icon('chev')}</button></div>
+        <div class="ro"></div><div class="fig"><div class="msg muted">Loading…</div></div>`;
+      this._ro = new ResizeObserver(() => this._draw());
+      this._ro.observe(r.querySelector('.fig'));
+    }
+
+    let rest = '';
+    if (room.lights.length)
+      rest += `<div class="sec"><h4>Lights</h4>${room.lights
+        .map((l) => {
+          const s = this._hass.states[l.entity];
+          const on = !!s && s.state === 'on';
+          const dis = !s || BAD.includes(s.state);
+          const nm = this._name(l.entity, l.name);
+          return `<div class="row"><button class="nm link" data-info="${esc(l.entity)}">${esc(nm)}${dis ? '<small>Unavailable</small>' : ''}</button>
+            <button class="sw" role="switch" aria-checked="${on}" aria-label="${esc(nm)}" data-toggle="${esc(l.entity)}" ${dis ? 'disabled' : ''}></button></div>`;
+        })
+        .join('')}</div>`;
+    const ops = room.openings;
+    if (ops.length) {
+      const now = Date.now();
+      rest += `<div class="sec"><h4>${ops.some((o) => o.door) ? (ops.every((o) => o.door) ? 'Doors' : 'Windows and doors') : 'Windows'}</h4>${ops
+        .map((o) => {
+          const s = o.entity && this._hass.states[o.entity];
+          const since = card._openSince(o);
+          let st = ['', 'Closed'];
+          if (o.fixed) st = ['', 'Doesn’t open'];
+          else if (!o.entity) st = ['', 'No sensor'];
+          else if (!s || BAD.includes(s.state)) st = ['', 'Unavailable'];
+          else if (since !== null) st = [o.door ? ' open door' : ' open', `Open · ${minsText(now - since)}`];
+          const nm = esc(o.name || (o.entity ? this._name(o.entity) : o.door ? 'Door' : 'Window'));
+          const mark = `<i class="wk${o.door ? ' d' : ''}${since !== null ? ' o' : ''}"></i>`;
+          return `<div class="row">${o.entity ? `<button class="nm link" data-info="${esc(o.entity)}">${mark}${nm}</button>` : `<span class="nm">${mark}${nm}</span>`}<span class="st${st[0]}">${st[1]}</span></div>`;
+        })
+        .join('')}</div>`;
+    }
+    if (room.entities.length)
+      rest += `<div class="sec"><h4>Also here</h4>${room.entities
+        .map(
+          (e) => `<button class="row link" data-info="${esc(e.entity)}"><span class="nm">${esc(this._name(e.entity, e.name))}${
+            e.note ? `<small>${esc(e.note)}</small>` : ''
+          }</span><span class="st">${esc(this._stateText(e.entity))}</span></button>`
+        )
+        .join('')}</div>`;
+    if (!rd && !card._thermo(room) && !rest) rest = '<p class="empty">Nothing else in this room yet.</p>';
+    r.querySelector('.rest').innerHTML = rest;
+  }
+
+  _click(e) {
+    const t = e.target.closest('[data-toggle]');
+    if (t && !t.disabled) {
+      const id = t.dataset.toggle;
+      const domain = id.split('.')[0];
+      const on = t.getAttribute('aria-checked') === 'true';
+      t.setAttribute('aria-checked', String(!on)); // show it at once; HA's state follows
+      const svc = ['light', 'switch', 'fan', 'input_boolean'].includes(domain) ? [domain, on ? 'turn_off' : 'turn_on'] : ['homeassistant', 'toggle'];
+      this._hass.callService(svc[0], svc[1], { entity_id: id }).catch((err) => {
+        t.setAttribute('aria-checked', String(on));
+        alert(`Couldn't switch it: ${err.message || err}`);
+      });
+      return;
+    }
+    const i = e.target.closest('[data-info]');
+    if (i) this._card._moreInfo(i.dataset.info);
+  }
+
+  _moreHistory() {
+    const room = this._room;
+    const t = this._card._thermo(room);
+    const c = this._card._cfg;
+    openHistory(
+      this._hass,
+      {
+        entity: room.temperature,
+        graph: {
+          temperature: room.temperature,
+          humidity: room.humidity || (isClimate(room.temperature) ? room.temperature : null),
+          heating: t ? t.heating || t.entity : null,
+          demand: t ? t.demand : null,
+          outside: c.outside || null,
+          weather: c.weather || null,
+        },
+      },
+      room.name
+    );
+  }
+
+  async _loadGraph() {
+    const room = this._room;
+    if (!room.temperature) return;
+    const t = this._card._thermo(room);
+    const end = Date.now();
+    const start = end - 24 * 3600000;
+    const src = {
+      temperature: room.temperature,
+      humidity: room.humidity || (isClimate(room.temperature) ? room.temperature : null),
+      heating: t ? t.heating || t.entity : null,
+      demand: t ? t.demand || null : null,
+      windows: [],
+    };
+    try {
+      const d = await loadGraphDay(this._hass, src, start, end);
+      const pts = d.temp.map(([ts, v], i) => {
+        const h = d.hum ? d.hum[i][1] : null;
+        return { ts, t: v, rh: h, dp: v !== null && h !== null ? dewPoint(v, h) : null };
+      });
+      this._data = { start, end, pts, segs: d.segs };
+    } catch (err) {
+      this._data = { error: err.message || String(err) };
+    }
+    this._draw();
+  }
+
+  _draw() {
+    const r = this.shadowRoot;
+    const fig = r.querySelector('.fig');
+    const d = this._data;
+    if (!fig || !d) return;
+    const ro = r.querySelector('.ro');
+    if (d.error) {
+      fig.innerHTML = `<div class="msg muted">Couldn't load the history: ${esc(d.error)}</div>`;
+      return;
+    }
+    const W = fig.clientWidth;
+    const H = fig.clientHeight;
+    if (!W || !H) return;
+    const P = d.pts;
+    const vals = P.flatMap((p) => [p.t, p.dp]).filter((v) => v !== null && Number.isFinite(v));
+    if (!vals.length) {
+      fig.innerHTML = '<div class="msg muted">No readings in the last 24 hours</div>';
+      ro.textContent = '';
+      return;
+    }
+    const L = 30;
+    const Rm = 6;
+    const T = 8;
+    const B = 20;
+    const lo = Math.floor(Math.min(...vals) - 0.5);
+    const hi = Math.ceil(Math.max(...vals) + 0.5);
+    const x = (ts) => L + ((ts - d.start) / (d.end - d.start)) * (W - L - Rm);
+    const y = (v) => T + ((hi - v) / (hi - lo)) * (H - T - B);
+    const step = hi - lo > 12 ? 4 : 2;
+    let g = '';
+    for (const s of d.segs || [])
+      g += `<rect class="hb" x="${x(s.a).toFixed(1)}" y="${T}" width="${Math.max(0.5, x(s.b) - x(s.a)).toFixed(1)}" height="${H - T - B}" style="fill-opacity:${(heatOpacity(s.d) * 0.45).toFixed(2)}"/>`;
+    for (let v = Math.ceil(lo / step) * step; v <= hi; v += step)
+      g += `<line class="gr" x1="${L}" x2="${W - Rm}" y1="${y(v)}" y2="${y(v)}"/><text x="${L - 5}" y="${y(v) + 4}" text-anchor="end">${v}°</text>`;
+    const day0 = new Date(d.start);
+    day0.setMinutes(0, 0, 0);
+    const every = W < 360 ? 12 : 6;
+    for (let ts = day0.getTime(); ts <= d.end; ts += 3600000) {
+      const h = new Date(ts).getHours();
+      if (ts < d.start || h % every) continue;
+      g += `<line class="gr faint" x1="${x(ts)}" x2="${x(ts)}" y1="${T}" y2="${H - B}"/><text x="${x(ts)}" y="${H - 5}" text-anchor="middle">${pad(h)}:00</text>`;
+    }
+    const line = (k) => {
+      let s = '';
+      let pen = false;
+      for (const p of P) {
+        if (p[k] === null || !Number.isFinite(p[k])) {
+          pen = false;
+          continue;
+        }
+        s += `${pen ? 'L' : 'M'}${x(p.ts).toFixed(1)} ${y(p[k]).toFixed(1)}`;
+        pen = true;
+      }
+      return s;
+    };
+    const tl = line('t');
+    const fin = P.filter((p) => p.t !== null);
+    const area = fin.length ? `${tl}L${x(fin[fin.length - 1].ts).toFixed(1)} ${H - B}L${x(fin[0].ts).toFixed(1)} ${H - B}Z` : '';
+    g += `<path class="ar" d="${area}"/><path class="dl" d="${line('dp')}"/><path class="tl2" d="${tl}"/>
+      <g class="cur" style="display:none"><line class="cl" y1="${T}" y2="${H - B}"/><circle class="ct" r="4"/><circle class="cd2" r="4"/></g>`;
+    fig.innerHTML = `<svg width="${W}" height="${H}" aria-label="Temperature and dew point, last 24 hours">${g}</svg>`;
+    const svg = fig.querySelector('svg');
+    const ts = fin.map((p) => p.t);
+    const idle = () => {
+      svg.querySelector('.cur').style.display = 'none';
+      ro.innerHTML = ts.length ? `Last 24 hours: low <b>${f1(Math.min(...ts))}°</b>, high <b>${f1(Math.max(...ts))}°</b>` : '';
+    };
+    idle();
+    const at = (ev) => {
+      const b = svg.getBoundingClientRect();
+      const m = d.start + clamp((ev.clientX - b.left - L) / (W - L - Rm), 0, 1) * (d.end - d.start);
+      let p = P[0];
+      for (const q of P) {
+        if (q.ts > m) break;
+        p = q;
+      }
+      const heat = (d.segs || []).some((s) => m >= s.a && m < s.b);
+      svg.querySelector('.cur').style.display = '';
+      const cl = svg.querySelector('.cl');
+      cl.setAttribute('x1', x(m));
+      cl.setAttribute('x2', x(m));
+      const ct = svg.querySelector('.ct');
+      const cd = svg.querySelector('.cd2');
+      ct.setAttribute('cx', x(m));
+      ct.setAttribute('cy', p.t !== null ? y(p.t) : -99);
+      cd.setAttribute('cx', x(m));
+      cd.setAttribute('cy', p.dp !== null && Number.isFinite(p.dp) ? y(p.dp) : -99);
+      ro.innerHTML = `<b>${clock(new Date(m))}</b> · <b>${p.t !== null ? f1(p.t) : '–'}°</b>${
+        p.dp !== null && Number.isFinite(p.dp) ? ` · dew point <b>${f1(p.dp)}°</b>` : ''
+      }${p.rh !== null && Number.isFinite(p.rh) ? ` · ${Math.round(p.rh)}%` : ''}${heat ? ' · <span class="hh">heating</span>' : ''}`;
+    };
+    svg.addEventListener('pointerdown', at);
+    svg.addEventListener('pointermove', (e) => (e.pointerType === 'mouse' || e.buttons) && at(e));
+    svg.addEventListener('pointerleave', idle);
+    svg.addEventListener('pointerup', (e) => e.pointerType !== 'mouse' && setTimeout(() => svg.isConnected && idle(), 1600));
+  }
+}
+
+const FP_SHEET_CSS = `
+  .sheet { width: min(480px, 100%); gap: 0; max-height: 88vh; overscroll-behavior: contain; }
+  @media (min-width: 640px) { .sheet { max-height: 90vh; } }
+  .top { align-items: flex-start; }
+  .fln { color: var(--secondary-text-color); font-size: 13px; }
+  .big { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 16px; margin: 8px 0 4px; }
+  .big b { font-size: 38px; font-weight: 400; line-height: 1; }
+  .big span { color: var(--secondary-text-color); font-size: 14px; white-space: nowrap; }
+  .big em { font-style: normal; color: var(--primary-text-color); }
+  .warn { margin: 8px 0 0; padding: 8px 10px; border-radius: 10px; font-size: 13.5px; background: color-mix(in srgb, var(--hc-hum) 16%, transparent); }
+  .warn.off { background: color-mix(in srgb, var(--error-color, #db4437) 16%, transparent); }
+  .cmp { margin: 4px 0 0; font-size: 13px; color: var(--secondary-text-color); }
+  .empty { color: var(--secondary-text-color); font-size: 14px; margin: 12px 0 0; }
+  .gl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; font-size: 12.5px; color: var(--secondary-text-color); margin: 12px 0 2px; }
+  .gl i { display: inline-block; width: 16px; height: 0; vertical-align: 3px; margin-right: 5px; }
+  .gl .lt { border-top: 2px solid var(--primary-text-color); }
+  .gl .ld { border-top: 2px dashed var(--hc-hum); }
+  .gl .lb { height: 10px; width: 12px; border-radius: 2px; background: color-mix(in srgb, var(--hc-heat) 40%, transparent); vertical-align: -1px; }
+  .more { margin-left: auto; border: 0; background: none; color: var(--primary-color, #03a9f4); font-size: 12.5px; padding: 6px 0 6px 6px; display: inline-flex; align-items: center; gap: 2px; }
+  .more svg { width: 14px; height: 14px; }
+  .ro { font-size: 13px; min-height: 20px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .ro b { font-weight: 500; color: var(--primary-text-color); }
+  .ro .hh { color: var(--hc-heat); }
+  .fig { position: relative; height: 190px; margin-top: 2px; touch-action: pan-y; }
+  .fig svg { position: absolute; inset: 0; display: block; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+  .fig text { font-size: 11.5px; fill: var(--secondary-text-color); }
+  .fig .msg { height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 14px; }
+  .gr { stroke: color-mix(in srgb, var(--primary-text-color) 10%, transparent); }
+  .gr.faint { stroke: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .hb { fill: var(--hc-heat); }
+  .ar { fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .dl { fill: none; stroke: var(--hc-hum); stroke-width: 2; stroke-dasharray: 5 4; }
+  .tl2 { fill: none; stroke: var(--primary-text-color); stroke-width: 2.2; stroke-linejoin: round; }
+  .cl { stroke: var(--primary-text-color); stroke-opacity: .5; }
+  .ct { fill: var(--primary-text-color); }
+  .cd2 { fill: var(--hc-hum); }
+  h4 { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--secondary-text-color); }
+  .therm:not(:empty), .sec { margin-top: 16px; }
+  .row { display: flex; align-items: center; gap: 10px; min-height: 44px; border: 0; border-top: 1px solid var(--hc-line); padding: 4px 0; background: none; width: 100%; text-align: left; font-size: 14.5px; }
+  h4 + .row { border-top: 0; }
+  .nm { flex: 1; min-width: 0; font-size: 14.5px; text-align: left; }
+  button.nm { border: 0; background: none; padding: 6px 0; }
+  .nm small { display: block; color: var(--secondary-text-color); font-size: 12.5px; line-height: 1.3; }
+  .st { color: var(--secondary-text-color); font-size: 13.5px; white-space: nowrap; }
+  .st.open { color: var(--hc-air); font-weight: 500; }
+  .st.open.door { color: var(--hc-amber); }
+  .wk { display: inline-block; width: 14px; height: 5px; border-radius: 1px; background: #9cc3dc; margin-right: 9px; vertical-align: 3px; }
+  .wk.d { background: #c4a27a; }
+  .wk.o { background: var(--hc-air); box-shadow: 0 0 6px var(--hc-air); }
+  .wk.d.o { background: var(--hc-amber); box-shadow: 0 0 6px var(--hc-amber); }
+  .sw { width: 46px; height: 28px; border-radius: 14px; border: 0; background: var(--hc-track); position: relative; flex: none; padding: 0; }
+  .sw::after { content: ""; position: absolute; top: 3px; left: 3px; width: 22px; height: 22px; border-radius: 50%; background: var(--secondary-text-color); transition: left .15s; }
+  .sw[aria-checked=true] { background: color-mix(in srgb, #ffd54f 70%, transparent); }
+  .sw[aria-checked=true]::after { left: 21px; background: #fff7d6; }
+  @media (prefers-reduced-motion: reduce) { .sw::after { transition: none; } }
+`;
+
+if (!customElements.get('floor-plan-card')) customElements.define('floor-plan-card', FloorPlanCard);
+if (!customElements.get('floor-plan-room-dialog')) customElements.define('floor-plan-room-dialog', FloorPlanRoomDialog);
+window.customCards = window.customCards || [];
+if (!window.customCards.some((c) => c.type === 'floor-plan-card')) {
+  window.customCards.push({
+    type: 'floor-plan-card',
+    name: 'Floor plan',
+    description: "Each floor drawn from above with every room's temperature and dew point, windows, lights and heating; tap a room for its graph and controls.",
+  });
+}
 
 /* ======================================================================
  * Mode card: Home / Away / Holiday, with a return time for Holiday

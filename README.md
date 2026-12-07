@@ -167,6 +167,67 @@ A two-storey house drawing with each floor's average temperature (climate entiti
 
 Reading and saving schedules uses `schedule/list` and `schedule/update`, which need an administrator account. For other users the thermostat card falls back to the schedule entity's attributes.
 
+## Floor plan card
+
+Each floor drawn from above, side by side, with every room's temperature and dew point (or humidity) written in it, each window and outside door as part of the wall (it lights up while its contact sensor says it's open), a yellow dot for a light that's on and a flame for a room that's heating. The outside conditions are at the top and each floor's average under its plan. Tapping a room opens a sheet with its last 24 hours of temperature and dew point (drag across to read them), its thermostat (− / +, the 2-hour override and Back to schedule, as on the thermostat card), its lights (they switch), its windows and doors, and anything else you list.
+
+The card knows nothing about your house: the shapes come from the config, in any units you like (for example the pixels of a floor plan picture, traced over it). A small two-room example:
+
+```yaml
+type: custom:floor-plan-card
+outside: sensor.outside_temperature      # optional; otherwise the weather entity's temperature
+outside_humidity: sensor.outside_humidity # optional; otherwise the weather entity's humidity
+weather: weather.home                    # optional, for the icon and condition
+mode_entity: input_select.heating_mode   # optional, passed to the thermostats (Home / Away / Holiday)
+color_by: none                           # none, temperature or damp (dew point above the rest of the house)
+second_line: dew_point                   # dew_point, humidity or none
+show_names: false
+thermostats:                             # thermostat card settings, named so rooms can share one
+  lounge:
+    entity: climate.lounge_thermostat
+    schedule: schedule.lounge_heating
+    override_timer: timer.lounge_heating_override
+    heating: climate.lounge_valve        # optional: where the graph and flame read hvac_action (default: entity)
+    demand: sensor.lounge_heating_demand # optional, as for the day graph
+    windows: [binary_sensor.lounge_window]  # optional, as on the thermostat card
+    window_delay: 2
+floors:
+  - name: Ground floor
+    view_box: [0, 0, 420, 320]           # x, y, width, height of the area to show
+    outline: 10,10 410,10 410,310 10,310 # the outside walls
+    stairs: [[340, 400, 150, 300]]       # optional: x1, x2, y1, y2 (treads across)
+    hatched: []                          # optional: x, y, width, height (e.g. a porch roof)
+    rooms:
+      - name: Lounge
+        shape: 10,10 260,10 260,310 10,310
+        temperature: sensor.lounge_temperature
+        humidity: sensor.lounge_humidity
+        thermostat: lounge
+        lights: [light.lounge_main_light]
+        entities: [media_player.lounge_tv]
+        openings:
+          - { at: [60, 310, 200, 310], name: Window, entity: binary_sensor.lounge_window }
+          - { at: [10, 100, 10, 200], name: Side window }    # no sensor: always shown closed
+      - name: Hall
+        shape: 260,10 410,10 410,310 260,310
+        lights: [light.hall_light]
+        openings:
+          - { at: [300, 310, 370, 310], name: Front door, door: true, entity: binary_sensor.front_door }
+```
+
+Rooms take, besides those above:
+
+- `label`: a shorter name for the plan (with `show_names`); `show_name: false` leaves a room unnamed.
+- `text_at` (x, y): where its text is centred (default: the middle of its shape); `size` (the temperature's size, in plan units; about a tenth of a 400-wide plan by default); `name_size`. Text that would come close to a wall is shrunk to fit; `text_box` ([x1, y1, x2, y2]) is the area it must fit in, for an L-shaped room.
+- `lamp_at`, `flame_at` (x, y): where the light dot and flame go (default: the top corners).
+- `average: false`: leave it out of the floor's average and the house's dew point (e.g. a bathroom).
+- `compare_dew_point: true`: its sheet says how its dew point compares with the other rooms'.
+- `thermostat_note`: a line under the thermostat in its sheet (e.g. "Also heats the kitchen").
+- `openings`: `at` is a line on the outline (x1, y1, x2, y2); `door: true` draws it as a door, `fixed: true` as a window that doesn't open.
+- `lights` and `entities` are entity ids, or `{entity, name}` (`entities` also take a `note`). Tapping a name opens Home Assistant's more-info.
+
+Sizes (walls, text, icons) scale with the plan's width, so a plan drawn about 400 units wide looks the same as one drawn 4000 wide.
+
 ## Attention badge
 
 A badge (not a card) for a view's badge row:

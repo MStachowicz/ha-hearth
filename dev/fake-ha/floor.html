@@ -1,0 +1,178 @@
+<!doctype html>
+<!-- A fake Home Assistant for trying the floor plan card with a made-up two-storey house
+     (not a real one). Serve it with: node dev/fake-ha/serve.js  (then http://127.0.0.1:8765/floor)
+     Services the card calls change the fake states and are printed in the console; history is generated.
+     ?color=temperature or damp, ?line=humidity or none, ?names=1 change the card's options. -->
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+body{margin:0;background:#111;color:#e1e1e1;font-family:Roboto,system-ui,sans-serif;--primary-text-color:#e1e1e1;--secondary-text-color:#a3a3a3;--card-background-color:#1c1c1c;--ha-card-background:#1c1c1c;--divider-color:rgba(225,225,225,0.12);--primary-color:#03a9f4}
+body.light{background:#f5f5f5;color:#212121;--primary-text-color:#212121;--secondary-text-color:#727272;--card-background-color:#fff;--ha-card-background:#fff;--divider-color:rgba(0,0,0,0.12)}
+.wrap{max-width:440px;margin:0 auto;padding:12px}
+</style></head><body>
+<div class="wrap" id="w"></div>
+<script>
+const q = new URLSearchParams(location.search);
+if (q.get('theme') === 'light') document.body.classList.add('light');
+const NOW = Date.now();
+const iso = (t) => new Date(t).toISOString();
+const st = (state, attributes = {}, changedMinsAgo = 90) => ({ state: String(state), attributes, last_changed: iso(NOW - changedMinsAgo * 60000), last_updated: iso(NOW - changedMinsAgo * 60000) });
+const climate = (name, temp, cur, hum, mode, action) => st(mode, { friendly_name: name, temperature: temp, current_temperature: cur, current_humidity: hum, hvac_action: action, min_temp: 5, max_temp: 25, target_temp_step: 0.5 });
+const sched = (name, on, t, nextMins) => st(on ? 'on' : 'off', { friendly_name: name, ...(on ? { temperature: t } : {}), next_event: iso(NOW + nextMins * 60000) });
+const states = {
+  'weather.home': st('partlycloudy', { friendly_name: 'Home', temperature: 7.4, humidity: 81 }),
+  'sensor.outside_temperature': st('7.4', { unit_of_measurement: '°C' }),
+  'sensor.outside_humidity': st('81', { unit_of_measurement: '%' }),
+  'input_select.heating_mode': st('Home', { options: ['Home', 'Away', 'Holiday'] }),
+  'climate.downstairs_thermostat': climate('Downstairs Thermostat', 20, 20.4, 50, 'heat', 'idle'),
+  'climate.bedroom_one_thermostat': climate('Bedroom One Thermostat', 19, 18.1, 58, 'heat', 'heating'),
+  'climate.bedroom_two_thermostat': climate('Bedroom Two Thermostat', 18, 17.0, 60, 'off', 'off'),
+  'climate.study_thermostat': climate('Study Thermostat', 21, 20.9, 47, 'heat', 'idle'),
+  'schedule.downstairs_heating': sched('Downstairs Heating', true, 20, 120),
+  'schedule.bedroom_one_heating': sched('Bedroom One Heating', true, 19, 45),
+  'schedule.bedroom_two_heating': sched('Bedroom Two Heating', false, 0, 300),
+  'schedule.study_heating': sched('Study Heating', true, 21, 200),
+  'timer.downstairs_heating_override': st('idle', { duration: '2:00:00' }),
+  'timer.bedroom_one_heating_override': st('idle', { duration: '2:00:00' }),
+  'timer.bedroom_two_heating_override': st('idle', { duration: '2:00:00' }),
+  'timer.study_heating_override': st('idle', { duration: '2:00:00' }),
+  'sensor.lounge_temperature': st('20.4'), 'sensor.lounge_humidity': st('50'),
+  'sensor.kitchen_temperature': st('21.6'), 'sensor.kitchen_humidity': st('55'),
+  'sensor.bedroom_one_temperature': st('18.1'), 'sensor.bedroom_one_humidity': st('58'),
+  'sensor.bedroom_two_temperature': st('17.0'), 'sensor.bedroom_two_humidity': st('60'),
+  'sensor.bathroom_temperature': st('19.2'), 'sensor.bathroom_humidity': st('66'),
+  'sensor.study_temperature': st('20.9'), 'sensor.study_humidity': st('47'),
+  'sensor.landing_temperature': st('19.4'), 'sensor.landing_humidity': st('55'),
+  'sensor.bedroom_one_valve_temperature': st('21.3', { unit_of_measurement: '°C', friendly_name: 'Bedroom One Valve Temperature' }),
+  'light.lounge_main_light': st('off', { friendly_name: 'Lounge Main Light' }),
+  'light.lounge_lamp': st('on', { friendly_name: 'Lounge Lamp' }),
+  'light.kitchen_main_light': st('off', { friendly_name: 'Kitchen Main Light' }),
+  'light.hall_light': st('off', { friendly_name: 'Hall Light' }),
+  'light.bedroom_one_light': st('off', { friendly_name: 'Bedroom One Light' }),
+  'switch.study_light': st('on', { friendly_name: 'Study Light' }),
+  'binary_sensor.kitchen_window': st('off', { friendly_name: 'Kitchen Window Contact Sensor Contact', device_class: 'window' }),
+  'binary_sensor.back_door': st('off', { friendly_name: 'Back Door Contact Sensor Contact', device_class: 'door' }),
+  'binary_sensor.front_door': st('off', { friendly_name: 'Front Door Contact Sensor Contact', device_class: 'door' }),
+  'binary_sensor.bay_left': st('off', { friendly_name: 'Bay Left Contact', device_class: 'window' }),
+  'binary_sensor.bay_right': st('off', { friendly_name: 'Bay Right Contact', device_class: 'window' }),
+  'binary_sensor.bedroom_one_window': st('off', { friendly_name: 'Bedroom One Window Contact', device_class: 'window' }),
+  'binary_sensor.study_window': st('off', { friendly_name: 'Study Window Contact', device_class: 'window' }),
+  'media_player.lounge_tv': st('playing', { friendly_name: 'Lounge TV' }),
+  'binary_sensor.hall_motion': st('off', { friendly_name: 'Hall Motion' }),
+};
+const SENSORS = Object.keys(states).filter((k) => /^sensor\..*_(temperature|humidity)$/.test(k));
+
+// History: smooth made-up curves for the last 10 days; thermostats heat in the morning and evening.
+function history(msg) {
+  const a = Date.parse(msg.start_time), b = Date.parse(msg.end_time), out = {};
+  for (const id of msg.entity_ids) {
+    const rows = [], s = states[id];
+    if (!s) continue;
+    const seed = [...id].reduce((x, c) => x + c.charCodeAt(0), 0);
+    for (let t = a - 300000; t <= b; t += 600000) {
+      const h = new Date(t).getHours() + new Date(t).getMinutes() / 60;
+      const heat = (h > 6.5 && h < 9) || (h > 17 && h < 22);
+      if (id.startsWith('climate.')) rows.push({ s: s.state, a: { hvac_action: heat && s.state === 'heat' ? 'heating' : 'idle', current_temperature: 19 + Math.sin(t / 7e6 + seed), current_humidity: 55, temperature: s.attributes.temperature }, lu: t / 1000 });
+      else if (/humidity$/.test(id)) rows.push({ s: String(+(Number(s.state) + 6 * Math.sin(t / 9e6 + seed)).toFixed(1)), lu: t / 1000 });
+      else if (/temperature$/.test(id)) rows.push({ s: (seed % 7 === 3 && t > b - 3 * 3600e3 && t < b - 2.5 * 3600e3) ? 'unavailable' : String(+(Number(s.state) + 1.6 * Math.sin(t / 6e6 + seed) + (heat ? 0.8 : 0)).toFixed(2)), lu: t / 1000 });
+      else rows.push({ s: s.state, lu: t / 1000 });
+    }
+    out[id] = rows;
+  }
+  return out;
+}
+
+const calls = [];
+let card;
+const hass = {
+  user: { id: 'u1', name: 'Test', is_admin: true },
+  states,
+  formatEntityState: q.get('fmt') === '0' ? undefined : (s) => (s.attributes.unit_of_measurement ? `${s.state} ${s.attributes.unit_of_measurement}` : s.state.charAt(0).toUpperCase() + s.state.slice(1)),
+  async callWS(msg) {
+    if (msg.type === 'history/history_during_period') { await new Promise((r) => setTimeout(r, 60)); return history(msg); }
+    if (msg.type === 'schedule/list') return [];
+    throw new Error('Unknown command ' + msg.type);
+  },
+  async callService(domain, service, d) {
+    calls.push([domain, service, d]);
+    console.log('CALL', domain, service, JSON.stringify(d));
+    const set = (id, patch, attrs) => { const o = hass.states[id]; hass.states[id] = { ...o, ...patch, attributes: { ...o.attributes, ...attrs }, last_changed: iso(Date.now()), last_updated: iso(Date.now()) }; };
+    const id = d && d.entity_id;
+    if (domain === 'climate' && service === 'set_temperature') set(id, { state: d.hvac_mode || 'heat' }, { temperature: d.temperature });
+    else if (domain === 'climate' && service === 'set_hvac_mode') set(id, { state: d.hvac_mode }, {});
+    else if (domain === 'timer' && service === 'start') { const secs = typeof d.duration === 'number' ? d.duration : d.duration.split(':').reduce((x, y) => x * 60 + Number(y), 0); set(id, { state: 'active' }, { finishes_at: iso(Date.now() + secs * 1000) }); }
+    else if (domain === 'timer' && service === 'finish') set(id, { state: 'idle' }, { finishes_at: undefined });
+    else if (['light', 'switch'].includes(domain)) set(id, { state: service === 'turn_on' ? 'on' : 'off' }, {});
+    else if (domain === 'homeassistant' && service === 'toggle') set(id, { state: hass.states[id].state === 'on' ? 'off' : 'on' }, {});
+    push();
+  },
+};
+function push() { window.hassNow = { ...hass, states: { ...hass.states } }; if (card) card.hass = window.hassNow; }
+window.fake = { hass, states, calls, push, set(id, state, attrs = {}) { const o = hass.states[id]; hass.states[id] = { ...o, state: String(state), attributes: { ...o.attributes, ...attrs }, last_changed: iso(Date.now() - 4 * 60000), last_updated: iso(Date.now()) }; push(); } };
+window.addEventListener('hass-more-info', (e) => { window.lastMoreInfo = e.detail.entityId; console.log('MORE INFO', e.detail.entityId); });
+
+const T = (name, extra = {}) => ({ entity: `climate.${name}_thermostat`, schedule: `schedule.${name}_heating`, override_timer: `timer.${name}_heating_override`, ...extra });
+window.CONFIG = {
+  type: 'custom:floor-plan-card',
+  outside: 'sensor.outside_temperature',
+  outside_humidity: 'sensor.outside_humidity',
+  weather: 'weather.home',
+  mode_entity: 'input_select.heating_mode',
+  color_by: q.get('color') || 'none',
+  second_line: q.get('line') || 'dew_point',
+  show_names: q.get('names') === '1',
+  thermostats: {
+    downstairs: T('downstairs', { name: 'Downstairs' }),
+    one: T('bedroom_one', { name: 'Bedroom One', windows: ['binary_sensor.bedroom_one_window'], window_delay: 2 }),
+    two: T('bedroom_two', { name: 'Bedroom Two' }),
+    study: T('study', { name: 'Study' }),
+  },
+  floors: [
+    {
+      name: 'Ground floor',
+      view_box: [10, 10, 380, 505],
+      outline: '20,20 380,20 380,480 200,480 175,505 85,505 60,480 20,480',
+      stairs: [[330, 376, 250, 400]],
+      rooms: [
+        { name: 'Kitchen', shape: '20,20 260,20 260,240 20,240', temperature: 'sensor.kitchen_temperature', humidity: 'sensor.kitchen_humidity', thermostat: 'downstairs', thermostat_note: 'Shared with the lounge and hall', lights: ['light.kitchen_main_light'],
+          openings: [{ at: [60, 20, 140, 20], name: 'Kitchen window', entity: 'binary_sensor.kitchen_window' }, { at: [180, 20, 240, 20], name: 'Back door', door: true, entity: 'binary_sensor.back_door' }] },
+        { name: 'Utility', shape: '260,20 380,20 380,110 260,110', size: 30 },
+        { name: 'Lounge', shape: '20,240 230,240 230,480 200,480 175,505 85,505 60,480 20,480', text_at: [125, 370], size: 44, temperature: 'sensor.lounge_temperature', humidity: 'sensor.lounge_humidity', thermostat: 'downstairs',
+          lights: ['light.lounge_main_light', { entity: 'light.lounge_lamp', name: 'Corner lamp' }], entities: ['media_player.lounge_tv'],
+          openings: [{ at: [60, 480, 85, 505], name: 'Bay left', entity: 'binary_sensor.bay_left' }, { at: [85, 505, 175, 505], name: 'Bay middle', fixed: true }, { at: [175, 505, 200, 480], name: 'Bay right', entity: 'binary_sensor.bay_right' }, { at: [20, 300, 20, 400], name: 'Side window' }] },
+        { name: 'Hall', shape: '260,110 380,110 380,480 230,480 230,240 260,240', text_at: [300, 175], thermostat: 'downstairs', lights: ['light.hall_light'], entities: ['binary_sensor.hall_motion'],
+          openings: [{ at: [270, 480, 340, 480], name: 'Front door', door: true, entity: 'binary_sensor.front_door' }] },
+      ],
+    },
+    {
+      name: 'First floor',
+      view_box: [10, 10, 380, 505],
+      outline: '20,20 380,20 380,480 20,480',
+      hatched: [[230, 480, 150, 25]],
+      stairs: [[330, 376, 250, 400]],
+      rooms: [
+        { name: 'Bedroom Two', label: 'Bed 2', shape: '20,20 200,20 200,240 20,240', temperature: 'sensor.bedroom_two_temperature', humidity: 'sensor.bedroom_two_humidity', thermostat: 'two', openings: [{ at: [60, 20, 160, 20], name: 'Window' }] },
+        { name: 'Bathroom', label: 'Bath', shape: '200,20 300,20 300,130 200,130', size: 34, temperature: 'sensor.bathroom_temperature', humidity: 'sensor.bathroom_humidity', average: false, compare_dew_point: true, openings: [{ at: [230, 20, 280, 20], name: 'Window' }] },
+        { name: 'Study', shape: '300,20 380,20 380,240 300,240', size: 36, temperature: 'sensor.study_temperature', humidity: 'sensor.study_humidity', thermostat: 'study', lights: ['switch.study_light'], openings: [{ at: [380, 80, 380, 180], name: 'Window', entity: 'binary_sensor.study_window' }] },
+        { name: 'Landing', shape: '200,130 300,130 300,240 380,240 380,480 230,480 230,240 200,240', text_at: [280, 330], text_box: [230, 240, 330, 480], show_name: false, size: 32, temperature: 'sensor.landing_temperature', humidity: 'sensor.landing_humidity' },
+        { name: 'Bedroom One', label: 'Bed 1', shape: '20,240 230,240 230,480 20,480', temperature: 'sensor.bedroom_one_temperature', humidity: 'sensor.bedroom_one_humidity', thermostat: 'one', lights: ['light.bedroom_one_light'],
+          entities: [{ entity: 'sensor.bedroom_one_valve_temperature', name: 'Radiator valve', note: 'Its own reading, not used for the room' }],
+          openings: [{ at: [60, 480, 100, 480], name: 'Left window', entity: 'binary_sensor.bedroom_one_window' }, { at: [100, 480, 150, 480], name: 'Middle window', fixed: true }, { at: [150, 480, 190, 480], name: 'Right window' }] },
+      ],
+    },
+  ],
+};
+</script>
+<script>
+customElements.define('ha-card', class extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host{display:flex;flex-direction:column;background:var(--ha-card-background,#1c1c1c);border-radius:12px;border:1px solid var(--divider-color)}</style><slot></slot>'; }
+});
+</script>
+<script src="hearth.js"></script>
+<script>
+card = document.createElement('floor-plan-card');
+card.setConfig(window.CONFIG);
+document.getElementById('w').appendChild(card);
+push();
+window.card = card;
+</script>
+</body></html>
