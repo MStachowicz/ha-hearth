@@ -4338,7 +4338,7 @@ class SecurityCard extends HTMLElement {
       const col = SEC_COL[st.mode];
       return `<ha-card><h2>Watching <span class="chip">${watched.length - leftOut.length} of ${watched.length}</span></h2>
         <div class="row"><span class="ic" style="color:${col};background:color-mix(in srgb, ${col} 16%, transparent)">${secSvg('doorShut')}</span>
-          <span class="grow"><span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : 'All shut, apart from anything left out below'}</span></span></div>
+          <span class="grow"><span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : leftOut.length === 1 ? `All shut except ${esc(leftOut[0].name)}, left out below` : leftOut.length ? `All shut except ${leftOut.length}, left out below` : 'All shut'}</span></span></div>
         ${leftOut.map((d) => `<div class="row"><span class="ic warn">${secSvg(isDoorEnt(d.entity) ? 'door' : 'window')}</span><span class="grow"><span class="nm">${esc(d.name)}</span><span class="sub" style="color:#f5b041">Left out: open when it armed. It joins as soon as it's shut.</span></span></div>`).join('')}
         ${free.length ? `<div class="row"><span class="ic">${secSvg('window')}</span><span class="grow"><span class="nm">Upstairs, ${free.length}</span><span class="sub">Not armed at night: free to open on a hot night</span></span><span class="chip">Not armed</span></div>` : ''}
         <h2 style="margin-top:8px">If something opens</h2>
