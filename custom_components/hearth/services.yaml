@@ -23,6 +23,17 @@ remove_entry:
       selector:
         text:
 
+set_entry_time:
+  fields:
+    id:
+      required: true
+      selector:
+        text:
+    time:
+      required: true
+      selector:
+        datetime:
+
 add_chore:
   fields:
     name:

@@ -7,6 +7,7 @@ for good and included in backups:
           {key, name, size, group, scores: {person: 1-10}, added_by, added_at}
   log     one record per time a chore was done
           {id, chore, label, group, who, points, time, by}
+          plus logged_at, when it was first logged, if its time was changed afterwards
   words   search words: searching for "word" also finds chores with "finds"
           {word, finds}, e.g. dog -> Marcy
 
@@ -259,6 +260,29 @@ class ChoresData:
         self.log.append(entry)
         self._changed()
         return entry
+
+    @callback
+    def set_entry_time(self, entry_id: str, when: datetime) -> dict[str, Any]:
+        """Move an entry to the time the chore was really done. Its points stay as they are."""
+        if when.tzinfo is None:
+            when = when.replace(tzinfo=dt_util.get_default_time_zone())
+        if when > dt_util.utcnow() + timedelta(minutes=5):
+            raise ServiceValidationError("A chore can't be logged in the future")
+        for i, entry in enumerate(self.log):
+            if entry["id"] != entry_id:
+                continue
+            new = {**entry, "time": dt_util.as_utc(when).isoformat()}
+            # Keep when it was first logged, so a back-dated entry can say so; moved back, it's plain again.
+            first = entry.get("logged_at") or entry["time"]
+            first_dt = dt_util.parse_datetime(first)
+            if first_dt is not None and abs((first_dt - dt_util.as_utc(when)).total_seconds()) < 60:
+                new.pop("logged_at", None)
+            else:
+                new["logged_at"] = first
+            self.log[i] = new
+            self._changed()
+            return new
+        raise ServiceValidationError(f"There's no entry with the id {entry_id!r}")
 
     @callback
     def remove_entry(self, entry_id: str) -> None:

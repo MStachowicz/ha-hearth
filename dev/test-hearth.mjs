@@ -87,6 +87,29 @@ if (step === 'all') {
   ok(a.success && a.result.response.chore.size === 'large', 'update_chore');
   await svc('update_chore', { chore: 'hoovering-small', size: 'small' });
 
+  // Changing an entry's time: the points stay, the 7-day sensors follow, the first time is kept.
+  let entry = snaps[snaps.length - 1].log.find((e) => e.id === 'abc123');
+  const firstTime = entry.time;
+  a = await svc('set_entry_time', { id: 'abc123', time: new Date(Date.now() - 3 * 864e5).toISOString() }, true);
+  ok(a.success && a.result.response.entry.points === 18 && a.result.response.entry.logged_at === firstTime, 'set_entry_time keeps the points and the first time');
+  a = await svc('set_entry_time', { id: 'abc123', time: new Date(Date.now() - 10 * 864e5).toISOString() }, true);
+  ok(a.success && a.result.response.entry.logged_at === firstTime, 'moving it again keeps the very first time');
+  await sleep(300);
+  ok((await points('sensor.chores_michal_points_last_7_days')) === '0' && (await points('sensor.chores_michal_points')) === '18', 'moved 10 days back: out of the last 7 days, still in the total');
+  ok(!(await svc('set_entry_time', { id: 'abc123', time: new Date(Date.now() + 3600e3).toISOString() })).success, 'a time in the future refused');
+  ok(!(await svc('set_entry_time', { id: 'nope', time: new Date().toISOString() })).success, 'an unknown entry refused');
+  ok(!(await svc('set_entry_time', { id: 'abc123', time: 'yesterday' })).success, 'a time that is not a time refused');
+  const local = new Date(Date.now() - 2 * 864e5); const pad = (n) => String(n).padStart(2, '0');
+  a = await svc('set_entry_time', { id: 'abc123', time: `${local.getFullYear()}-${pad(local.getMonth() + 1)}-${pad(local.getDate())} 08:30:00` }, true);
+  ok(a.success, 'a time with no time zone is taken as local time');
+  a = await svc('set_entry_time', { id: 'abc123', time: firstTime }, true);
+  ok(a.success && !('logged_at' in a.result.response.entry) && a.result.response.entry.time === firstTime, 'moved back to when it was logged: plain again');
+  await sleep(300);
+  ok((await points('sensor.chores_michal_points_last_7_days')) === '18', 'and back in the last 7 days');
+  waiting = snaps[snaps.length - 1].log.find((e) => e.chore === 'hoovering-small');
+  a = await svc('set_entry_time', { id: waiting.id, time: new Date(Date.parse(waiting.time) - 2 * 3600e3).toISOString() }, true);
+  ok(a.success && a.result.response.entry.logged_at === waiting.time, "Darya's hoovering moved 2 hours earlier, to check after the restart");
+
   a = await svc('remove_entry', { id: 'abc123' });
   ok(a.success, 'remove_entry');
   a = await svc('remove_entry', { id: 'abc123' });
@@ -111,5 +134,6 @@ if (step === 'after-restart') {
   ok((await points('sensor.chores_darya_points')) === '25', 'Darya total 25: the old cook meal 18, and hoovering 7, kept although the chore was deleted');
   ok(snaps[0].words.some((w) => w.word === 'telly' && w.finds === 'tv'), 'the search words survived the restart');
   ok(snaps[0].log.some((e) => e.chore === 'hoovering-small' && e.points === 7), 'the frozen points survived the restart');
+  ok(snaps[0].log.some((e) => e.chore === 'hoovering-small' && e.logged_at), 'a changed time keeps its first time after the restart');
 }
 c.close();

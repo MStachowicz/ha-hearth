@@ -36,6 +36,14 @@
       "description": "Removes one entry from the log.",
       "fields": { "id": { "name": "Id", "description": "The entry's id." } }
     },
+    "set_entry_time": {
+      "name": "Change an entry's time",
+      "description": "Moves one entry to when the chore was really done. Its points stay the same.",
+      "fields": {
+        "id": { "name": "Id", "description": "The entry's id." },
+        "time": { "name": "Time", "description": "When the chore was done. Not in the future." }
+      }
+    },
     "add_chore": {
       "name": "Add a chore",
       "description": "Adds a chore. It gets points once everyone has scored it.",

@@ -24,6 +24,8 @@ let s = await d.svc('log_chore', { chore: 'cook-meal', id: 'dtest1' }, true);
 ok(s.success && s.result.response.entry.who === 'darya' && s.result.response.entry.by === 'darya', 'non-admin logs, and the person comes from her login');
 s = await d.svc('set_score', { chore: 'cook-meal', score: 7 });
 ok(s.success, 'non-admin can score');
+s = await d.svc('set_entry_time', { id: 'dtest1', time: new Date(Date.now() - 3600e3).toISOString() }, true);
+ok(s.success && s.result.response.entry.logged_at, "non-admin can change an entry's time");
 s = await d.svc('add_search_word', { word: 'nonadmintest', finds: 'Marcy' });
 ok(s.success, 'non-admin can add a search word');
 s = await d.svc('remove_search_word', { word: 'nonadmintest' });

@@ -52,7 +52,9 @@ const send = () => setTimeout(() => subs.forEach((cb) => cb(JSON.parse(JSON.stri
 const fail = (msg) => { throw new Error(msg); };
 const chore = (key) => data.chores.find((c) => c.key === key) || fail(`No chore ${key}`);
 const ACTIONS = {
-  log_chore: (d) => { const c = chore(d.chore); data.log.push({ id: d.id || 'e' + ++n, chore: c.key, label: label(c), group: c.group, who: d.person || me(), points: points(c), time: new Date().toISOString(), by: me() }); },
+  log_chore: (d) => { const c = chore(d.chore); if (d.id && data.log.some((e) => e.id === d.id)) fail('There is already an entry with that id'); if (d.time && Date.parse(d.time) > Date.now() + 300000) fail("A chore can't be logged in the future"); data.log.push({ id: d.id || 'e' + ++n, chore: c.key, label: label(c), group: c.group, who: d.person || me(), points: points(c), time: d.time ? new Date(d.time).toISOString() : new Date().toISOString(), by: me() }); },
+  set_entry_time: (d) => { const e = data.log.find((x) => x.id === d.id); if (!e) fail('No such entry'); const t = new Date(d.time); if (t > Date.now() + 300000) fail("A chore can't be logged in the future");
+    const first = e.logged_at || e.time; e.time = t.toISOString(); if (Math.abs(Date.parse(first) - t.getTime()) < 60000) delete e.logged_at; else e.logged_at = first; },
   remove_entry: (d) => { const i = data.log.findIndex((e) => e.id === d.id); if (i < 0) fail('No such entry'); data.log.splice(i, 1); },
   add_chore: (d) => { const key = d.key || slug(d.size ? `${d.name}-${d.size}` : d.name); if (data.chores.some((c) => c.key === key)) fail('There is already a chore called that'); data.chores.push({ key, name: d.name, size: d.size || '', group: d.group || 'Other', scores: d.scores || {}, added_by: d.added_by || me(), added_at: new Date().toISOString() }); },
   update_chore: (d) => Object.assign(chore(d.chore), ...['name', 'size', 'group'].filter((f) => d[f] !== undefined).map((f) => ({ [f]: d[f] }))),
@@ -94,6 +96,25 @@ function go(p) {
   document.getElementById('who').textContent = `Signed in as ${hass.user.name}`;
 }
 function switchUser() { hass.user = hass.user.id === 'u-m' ? { id: 'u-d', name: 'Darya' } : { id: 'u-m', name: 'Michal' }; go(page); }
+</script>
+<div id="snack" style="display:none;position:fixed;left:50%;bottom:16px;transform:translateX(-50%);width:min(400px,calc(100% - 24px));box-sizing:border-box;align-items:center;gap:8px;padding:6px 6px 6px 14px;border-radius:6px;background:#333;color:#eee;font-size:14px;z-index:2000"><span id="snackText" style="flex:1"></span><button id="snackAct" style="background:none;border:0;color:#03a9f4;font:inherit;font-weight:500;height:36px;padding:0 10px"></button></div>
+<script>
+// Home Assistant's card: its own background, which page styles can't give it inside a card's shadow root.
+customElements.define('ha-card', class extends HTMLElement {
+  constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<style>:host{display:block;background:var(--ha-card-background,#1c1c1c);border-radius:12px;border:1px solid rgba(225,225,225,0.08)}</style><slot></slot>'; }
+});
+// Home Assistant's toast: 'hass-notification' with { message, action: { text, action }, duration }.
+let snackT, snackAction;
+window.addEventListener('hass-notification', (ev) => {
+  const d = ev.detail || {};
+  window.lastToast = d;
+  document.getElementById('snackText').textContent = d.message;
+  const b = document.getElementById('snackAct');
+  b.hidden = !d.action; b.textContent = d.action ? d.action.text : ''; snackAction = d.action && d.action.action;
+  document.getElementById('snack').style.display = 'flex';
+  clearTimeout(snackT); snackT = setTimeout(() => (document.getElementById('snack').style.display = 'none'), d.duration || 3000);
+});
+document.getElementById('snackAct').onclick = () => { document.getElementById('snack').style.display = 'none'; if (snackAction) snackAction(); };
 </script>
 <script src="hearth.js"></script>
 <script>go(page);</script>

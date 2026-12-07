@@ -4796,7 +4796,7 @@ function chModel(hass, cfg) {
     .map((e) => {
       const c = byKey[e.chore];
       const p = chNum(e.points);
-      return { uid: e.id, k: e.id, chore: e.chore || null, c, label: c ? chLabel(c) : e.label || e.chore, group: c ? c.group : e.group || 'Other', who: e.who, t: Date.parse(e.time || '') || 0, by: e.by || null, pts: p !== null ? p : c ? c.pts : null };
+      return { uid: e.id, k: e.id, chore: e.chore || null, c, label: c ? chLabel(c) : e.label || e.chore, group: c ? c.group : e.group || 'Other', who: e.who, t: Date.parse(e.time || '') || 0, logged: Date.parse(e.logged_at || '') || null, by: e.by || null, pts: p !== null ? p : c ? c.pts : null };
     })
     .filter((e) => e.who && e.t)
     .sort((a, b) => b.t - a.t);
@@ -4859,6 +4859,358 @@ async function chAddLog(hass, m, chore, whoKey) {
 
 const chRemoveEntry = (hass, id) => hass.callService('hearth', 'remove_entry', { id });
 const chSetScore = (hass, c, person, score) => hass.callService('hearth', 'set_score', { chore: c.key, person, score });
+const chSetEntryTime = (hass, id, t) => hass.callService('hearth', 'set_entry_time', { id, time: new Date(t).toISOString() });
+// Puts a removed entry back, with its id, person and time (for Undo).
+const chRestoreEntry = (hass, e) => hass.callService('hearth', 'log_chore', { chore: e.chore, person: e.who, time: new Date(e.t).toISOString(), id: e.uid });
+// "Today 18:20" in the middle of a sentence: "today 18:20".
+const chWhenLow = (t) => chWhen(t).replace(/^(Today|Yesterday|Just now)/, (x) => x.toLowerCase());
+
+/* ---------- changing an entry's time ----------
+   pick: { day: 0 today / 1 yesterday / 2 another day, date: 'YYYY-MM-DD' (another day), time: 'HH:MM', changing } */
+const CH_BACK_DAYS = 60;
+const chDayStart = (t) => new Date(t).setHours(0, 0, 0, 0);
+function chPickFrom(t, changing) {
+  const d = new Date(t);
+  const ago = Math.round((chDayStart(Date.now()) - chDayStart(t)) / CH_DAY);
+  return { day: Math.min(Math.max(ago, 0), 2), date: `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`, time: clock(d), changing };
+}
+// The time picked, or null if it isn't a whole date and time.
+function chPicked(pk) {
+  if (!/^\d\d:\d\d/.test(pk.time || '')) return null;
+  let base;
+  if (pk.day < 2) {
+    base = new Date();
+    base.setDate(base.getDate() - pk.day);
+  } else {
+    if (!/^\d{4}-\d\d-\d\d$/.test(pk.date || '')) return null;
+    const [y, mo, da] = pk.date.split('-').map(Number);
+    base = new Date(y, mo - 1, da);
+  }
+  const [h, mi] = pk.time.split(':').map(Number);
+  base.setHours(h, mi, 0, 0);
+  return isNaN(base) ? null : base.getTime();
+}
+function chPickStatus(pk, e, m) {
+  const t = chPicked(pk);
+  if (t === null) return { prev: 'Pick a day and a time.', bad: true, ok: false };
+  if (t > Date.now() + 60000) return { prev: "That's later than now. Pick a time that's already happened.", bad: true, ok: false };
+  if (t < Date.now() - CH_BACK_DAYS * CH_DAY) return { prev: `More than ${CH_BACK_DAYS} days ago. Pick a nearer day.`, bad: true, ok: false };
+  if (Math.abs(t - e.t) < 60000) return { prev: "That's the time it has now.", bad: false, ok: false };
+  // Where it lands in the log (newest first): under the entry just after it, over the one just before.
+  const others = m.log.filter((x) => x.uid !== e.uid);
+  const below = others.find((x) => x.t <= t);
+  const above = others.filter((x) => x.t > t).pop();
+  const at = `Moves to <b>${esc(chWhenLow(t))}</b>`;
+  const where = above && below ? `, between ${esc(above.label)} and ${esc(below.label)}.` : below ? ', at the top of the log.' : above ? ', the earliest in the log.' : '.';
+  return { prev: at + where, bad: false, ok: true };
+}
+
+// Home Assistant's own message at the bottom of the screen, with an Undo.
+function chToast(from, message, undo) {
+  const el = from && from.isConnected ? from : document.querySelector('home-assistant');
+  if (!el) return;
+  el.dispatchEvent(
+    new CustomEvent('hass-notification', {
+      detail: { message, duration: 8000, dismissable: true, ...(undo ? { action: { text: 'Undo', action: undo } } : {}) },
+      bubbles: true,
+      composed: true,
+    })
+  );
+}
+
+/* ---------- swiping a log entry ----------
+   Like iOS Mail: a short swipe shows a button and leaves the row open until it's tapped (or anything else is);
+   past half the row's width the button takes the whole row, and letting go does it. Finger to the left: Remove.
+   To the right: Change time. Holding a row fills it, then opens its menu; a tap opens it too.
+   A right-click (mouse only) gives a small menu. */
+const CH_OPEN = 96; // how far a short swipe leaves the row open
+const CH_SLOP = 10; // movement before deciding between a swipe and a scroll
+let chPointer = 'mouse';
+document.addEventListener('pointerdown', (ev) => (chPointer = ev.pointerType || 'mouse'), true);
+// Home Assistant's haptic event: the HA app taps the phone (an iPhone has no navigator.vibrate).
+const chBuzz = (kind) => window.dispatchEvent(new CustomEvent('haptic', { detail: kind }));
+
+function chEntryRow(e, p, inner, extra = '') {
+  const label = `${e.label}, ${p ? p.name : e.who}, ${chWhenLow(e.t)}`;
+  return `<div class="le sw${extra}" data-uid="${esc(e.uid)}" tabindex="0" role="button" aria-label="${esc(label)}">
+    <div class="act L" aria-hidden="true"><button tabindex="-1" data-sa="time">${chIcon('clock')}<span class="a">Change time</span><span class="b">Let go to change time</span></button></div>
+    <div class="act R" aria-hidden="true"><button tabindex="-1" data-sa="remove">${chIcon('bin')}<span class="a">Remove</span><span class="b">Let go to remove</span></button></div>
+    <div class="face">${inner}</div></div>`;
+}
+
+class ChSwipe {
+  // cb: open(uid, changing), remove(uid), menu(uid, x, y), idle()
+  constructor(root, cb) {
+    this.root = root;
+    this.cb = cb;
+    this.g = null; // the gesture in progress
+    this.open = null; // the row left open
+    this.closedByTap = false;
+    root.addEventListener('pointerdown', (ev) => this._down(ev));
+    root.addEventListener('click', (ev) => this._click(ev));
+    root.addEventListener('contextmenu', (ev) => this._ctx(ev));
+    root.addEventListener('keydown', (ev) => this._key(ev));
+    this._h = {
+      // With a row open, a tap anywhere else only closes it (as in iOS): it doesn't open anything.
+      down: (ev) => {
+        this.closedByTap = false;
+        if (this.open && !ev.composedPath().includes(this.open)) {
+          this.close();
+          this.closedByTap = true;
+        }
+      },
+      move: (ev) => this._move(ev),
+      up: (ev) => this._end(ev, false),
+      cancel: (ev) => this._end(ev, true),
+      scroll: () => this.open && this.close(),
+      key: (ev) => ev.key === 'Escape' && this.open && this.close(),
+    };
+  }
+
+  connect() {
+    const h = this._h;
+    document.addEventListener('pointerdown', h.down, true);
+    window.addEventListener('pointermove', h.move, true);
+    window.addEventListener('pointerup', h.up, true);
+    window.addEventListener('pointercancel', h.cancel, true);
+    window.addEventListener('scroll', h.scroll, { capture: true, passive: true });
+    document.addEventListener('keydown', h.key);
+  }
+
+  disconnect() {
+    const h = this._h;
+    document.removeEventListener('pointerdown', h.down, true);
+    window.removeEventListener('pointermove', h.move, true);
+    window.removeEventListener('pointerup', h.up, true);
+    window.removeEventListener('pointercancel', h.cancel, true);
+    window.removeEventListener('scroll', h.scroll, { capture: true });
+    document.removeEventListener('keydown', h.key);
+    if (this.g) clearTimeout(this.g.t);
+    this.g = null;
+    this.open = null;
+  }
+
+  // While a finger is on a row or a row is open, the list mustn't be redrawn under it.
+  busy() {
+    if (this.open && !this.open.isConnected) this.open = null;
+    return !!(this.g || this.open);
+  }
+
+  setX(row, x, snap) {
+    const face = row.querySelector('.face');
+    const L = row.querySelector('.act.L');
+    const R = row.querySelector('.act.R');
+    const full = Math.abs(x) > row.clientWidth * 0.5;
+    face.classList.toggle('snap', !!snap);
+    face.style.transform = x ? `translateX(${x}px)` : '';
+    // The label fades in over the first part of the swipe, so a half-shown label is never clipped.
+    [
+      [L, x],
+      [R, -x],
+    ].forEach(([el, v]) => {
+      el.style.setProperty('--p', clamp((v - 30) / (CH_OPEN - 30), 0, 1));
+      el.style.width = `${Math.max(0, v)}px`;
+      el.classList.toggle('full', v > 0 && full);
+      el.style.transition = snap ? 'width .25s cubic-bezier(.2,.8,.2,1)' : '';
+    });
+    row._x = x;
+    return full;
+  }
+
+  close() {
+    const r = this.open;
+    this.open = null;
+    if (r && r.isConnected) this.setX(r, 0, true);
+    this.cb.idle();
+  }
+
+  _down(ev) {
+    if (ev.button > 0) return;
+    const row = ev.target.closest('.le.sw');
+    if (!row || ev.target.closest('.act button, .face button')) return; // buttons handle their own taps
+    if (this.g) clearTimeout(this.g.t);
+    const g = (this.g = { row, x0: ev.clientX, y0: ev.clientY, start: row._x || 0, mode: 'pending', id: ev.pointerId, wasFull: false, fired: false, closed: this.closedByTap });
+    // Hold: the row fills over half a second, then the menu opens (not on the open row, or a tap that only closed one).
+    if (!g.closed && this.open !== row) {
+      row.classList.add('hold');
+      g.t = setTimeout(() => {
+        if (this.g !== g || g.mode !== 'pending') return;
+        g.fired = true;
+        row.classList.remove('hold');
+        chBuzz('light');
+        this.cb.open(row.dataset.uid, false);
+      }, 500);
+    }
+  }
+
+  _move(ev) {
+    const g = this.g;
+    if (!g || ev.pointerId !== g.id || g.fired) return; // once the hold has opened the menu, moving does nothing
+    const dx = ev.clientX - g.x0;
+    const dy = ev.clientY - g.y0;
+    if (g.mode === 'pending') {
+      if (Math.abs(dx) < CH_SLOP && Math.abs(dy) < CH_SLOP) return;
+      clearTimeout(g.t);
+      g.row.classList.remove('hold');
+      if (Math.abs(dx) > Math.abs(dy) * 1.2) {
+        g.mode = 'swipe';
+        if (this.open && this.open !== g.row) this.setX(this.open, 0, true);
+        this.open = null;
+        try {
+          g.row.setPointerCapture(ev.pointerId);
+        } catch (e) {}
+      } else {
+        g.mode = 'scroll';
+        return;
+      }
+    }
+    if (g.mode !== 'swipe') return;
+    const w = g.row.clientWidth;
+    let x = g.start + dx;
+    if (Math.abs(x) > w * 0.85) x = Math.sign(x) * (w * 0.85 + (Math.abs(x) - w * 0.85) * 0.25); // gentle resistance at the end
+    const full = this.setX(g.row, x, false);
+    if (full !== g.wasFull) chBuzz('selection'); // a tick as it crosses the halfway point
+    g.wasFull = full;
+  }
+
+  _end(ev, cancelled) {
+    const g = this.g;
+    if (!g || (ev && ev.pointerId !== g.id)) return;
+    clearTimeout(g.t);
+    this.g = null;
+    const row = g.row;
+    row.classList.remove('hold');
+    const uid = row.dataset.uid;
+    if (g.mode === 'swipe') {
+      const x = row._x || 0;
+      const w = row.clientWidth;
+      if (!cancelled && Math.abs(x) > w * 0.5) {
+        if (x < 0) return this._remove(row);
+        this.setX(row, 0, true);
+        this.cb.open(uid, true);
+      } else if (!cancelled && Math.abs(x) > CH_OPEN * 0.5) {
+        this.setX(row, Math.sign(x) * CH_OPEN, true);
+        this.open = row;
+        return;
+      } else this.setX(row, 0, true);
+    } else if (g.mode === 'pending' && !cancelled) {
+      // A tap: opens the menu, unless the hold already did, or it was only closing an open row.
+      if (g.fired || g.closed) {
+        /* nothing more */
+      } else if (this.open) this.open === row ? this.close() : null;
+      else this.cb.open(uid, false);
+    }
+    this.cb.idle();
+  }
+
+  _remove(row) {
+    this.open = null;
+    this.setX(row, -row.clientWidth, true);
+    setTimeout(() => this.cb.remove(row.dataset.uid), 200);
+  }
+
+  _click(ev) {
+    const b = ev.target.closest('.act button');
+    if (!b) return;
+    const row = b.closest('.le.sw');
+    if (b.dataset.sa === 'remove') return this._remove(row);
+    this.open = null;
+    this.setX(row, 0, true);
+    this.cb.open(row.dataset.uid, true);
+    this.cb.idle();
+  }
+
+  _ctx(ev) {
+    const row = ev.target.closest('.le.sw');
+    if (!row) return;
+    ev.preventDefault(); // a long press on a phone also sends this: the hold handles that
+    if (chPointer === 'touch' || chPointer === 'pen') return;
+    if (this.g) {
+      clearTimeout(this.g.t);
+      this.g.row.classList.remove('hold');
+      this.g = null;
+    }
+    if (this.open) this.close();
+    let x = ev.clientX;
+    let y = ev.clientY;
+    if (!x && !y) {
+      // the keyboard's menu key
+      const b = row.getBoundingClientRect();
+      x = b.left + 24;
+      y = b.bottom - 8;
+    }
+    this.cb.menu(row.dataset.uid, x, y);
+  }
+
+  _key(ev) {
+    const row = ev.target.classList && ev.target.classList.contains('sw') ? ev.target : null;
+    if (row && (ev.key === 'Enter' || ev.key === ' ')) {
+      ev.preventDefault();
+      this.cb.open(row.dataset.uid, false);
+    }
+  }
+}
+
+// The right-click menu: on the page itself, so the card's layout can't clip it.
+function chMenu(title, items, x, y) {
+  const old = document.querySelector('hearth-menu');
+  if (old) old.remove();
+  const host = document.createElement('hearth-menu');
+  const r = host.attachShadow({ mode: 'open' });
+  r.innerHTML = `<style>
+    .m { position: fixed; z-index: 1001; min-width: 200px; max-width: 260px; box-sizing: border-box; padding: 6px; border-radius: 10px; display: flex; flex-direction: column;
+         background: var(--card-background-color, #fff); color: var(--primary-text-color); border: 1px solid var(--divider-color, rgba(127,127,127,.25));
+         box-shadow: 0 8px 24px rgba(0,0,0,.35); font-family: var(--ha-font-family-body, Roboto, sans-serif); animation: pop .12s ease-out; transform-origin: top left; }
+    @keyframes pop { from { opacity: 0; transform: scale(.96); } }
+    .t { font-size: 12px; color: var(--secondary-text-color); padding: 6px 10px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    button { display: flex; align-items: center; gap: 10px; height: 36px; padding: 0 10px; border: 0; border-radius: 6px; background: none; text-align: left;
+             font: inherit; font-size: 14px; color: inherit; width: 100%; cursor: pointer; }
+    button:hover, button:focus-visible { background: color-mix(in srgb, var(--primary-text-color) 8%, transparent); outline: none; }
+    button.red { color: #ef5350; }
+    svg { width: 18px; height: 18px; flex: none; }
+    hr { border: 0; border-top: 1px solid var(--divider-color, rgba(127,127,127,.25)); margin: 4px 2px; }
+    @media (prefers-reduced-motion: reduce) { .m { animation: none; } }
+  </style><div class="m" role="menu"><div class="t">${esc(title)}</div>${items
+    .map((it, i) => (it === '-' ? '<hr>' : `<button role="menuitem" class="${it.red ? 'red' : ''}" data-i="${i}">${chIcon(it.icon)}${esc(it.text)}</button>`))
+    .join('')}</div>`;
+  document.body.appendChild(host);
+  const m = r.querySelector('.m');
+  const done = () => {
+    host.remove();
+    document.removeEventListener('pointerdown', away, true);
+    document.removeEventListener('keydown', key, true);
+    window.removeEventListener('resize', done);
+    window.removeEventListener('scroll', done, true);
+  };
+  const away = (ev) => !ev.composedPath().includes(host) && done();
+  const key = (ev) => {
+    const bs = [...r.querySelectorAll('button')];
+    const i = bs.indexOf(r.activeElement);
+    if (ev.key === 'Escape' || ev.key === 'Tab') {
+      ev.preventDefault();
+      done();
+    } else if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      bs[(i + (ev.key === 'ArrowDown' ? 1 : bs.length - 1)) % bs.length].focus();
+    }
+  };
+  r.addEventListener('click', (ev) => {
+    const b = ev.target.closest('button');
+    if (!b) return;
+    done();
+    items[Number(b.dataset.i)].run();
+  });
+  document.addEventListener('pointerdown', away, true);
+  document.addEventListener('keydown', key, true);
+  window.addEventListener('resize', done);
+  window.addEventListener('scroll', done, true);
+  const w = m.offsetWidth;
+  const h = m.offsetHeight;
+  m.style.left = `${Math.max(8, Math.min(x, innerWidth - w - 8))}px`;
+  m.style.top = `${Math.max(8, y + h > innerHeight - 8 ? y - h : y)}px`;
+  r.querySelector('button').focus();
+  return host;
+}
 
 function chNotify(hass, person, title, message, path) {
   if (!person || !person.notify) return Promise.resolve();
@@ -4999,7 +5351,7 @@ const CH_CSS = `
   .lnk { flex: 1; display: flex; align-items: center; justify-content: center; gap: 6px; height: 44px; border-radius: 12px; border: 1px solid var(--hc-line); background: transparent; font-size: 14px; }
   .lnk svg { width: 16px; height: 16px; }
   .ghost { height: 32px; padding: 0 12px; border-radius: 999px; border: 1px solid var(--hc-line); background: transparent; font-size: 13px; flex: none; }
-  .tlink { border: 0; background: none; color: var(--primary-color); font-size: 14px; min-height: 32px; padding: 0 4px; }
+  .tlink { border: 0; background: none; color: var(--primary-text-color); font-size: 14px; min-height: 32px; padding: 0 4px; }
   .toast { display: flex; align-items: center; gap: 10px; padding: 8px 8px 8px 12px; border-radius: 10px; background: rgba(76,175,80,0.14); border: 1px solid rgba(76,175,80,0.4); }
   .toast svg { color: #81c784; width: 18px; height: 18px; flex: none; }
   .wbox { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 10px; text-align: left; width: 100%; box-sizing: border-box;
@@ -5060,6 +5412,39 @@ const CH_CSS = `
   .nores .lnk span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .addw { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); gap: 8px; align-items: center; }
   .stp svg { width: 16px; height: 16px; }
+  /* A log entry you can swipe: the face slides over two action panels. It reaches the card's edges. */
+  .le.sw { display: block; position: relative; overflow: hidden; margin: 0 -16px; border-top: 0; min-height: 0; outline: none;
+           -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; touch-action: pan-y; -webkit-tap-highlight-color: transparent; }
+  .le.sw::after { content: ''; position: absolute; top: 0; left: 16px; right: 16px; border-top: 1px solid var(--hc-line); z-index: 2; pointer-events: none; }
+  .le.sw:focus-visible .face { box-shadow: inset 0 0 0 2px var(--primary-color); }
+  .face { position: relative; z-index: 1; display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 16px; cursor: pointer;
+          background: var(--ha-card-background, var(--card-background-color, #fff)); }
+  .face.snap { transition: transform .25s cubic-bezier(.2,.8,.2,1); }
+  /* Hold: the whole row fills from the left over half a second, in the theme's colour. */
+  .face::before { content: ''; position: absolute; inset: 0; background: color-mix(in srgb, var(--primary-color) 22%, transparent); transform-origin: left; transform: scaleX(0); pointer-events: none; }
+  .le.hold .face::before { transform: scaleX(1); transition: transform .5s linear; }
+  .le.flash .face { animation: chflash 2s ease-out; }
+  @keyframes chflash { 0%, 30% { background: color-mix(in srgb, var(--primary-color) 25%, var(--ha-card-background, var(--card-background-color, #fff))); } }
+  .act { position: absolute; top: 0; bottom: 0; width: 0; display: flex; align-items: center; overflow: hidden; }
+  .act.L { left: 0; background: #2f7fd8; justify-content: flex-start; }
+  .act.R { right: 0; background: #e5484d; justify-content: flex-end; }
+  .act.full.L { background: #1f6fc8; }
+  .act.full.R { background: #d62f35; }
+  .act button { height: 100%; min-width: 88px; border: 0; background: none; color: #fff; font-size: 12px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+                gap: 3px; padding: 0 12px; white-space: nowrap; transition: transform .15s; opacity: var(--p, 1); cursor: pointer; }
+  .act button svg.i { width: 18px; height: 18px; }
+  .act.full button { transform: scale(1.08); }
+  .act .b, .act.full .a { display: none; }
+  .act.full .b { display: inline; }
+  .sec { display: flex; align-items: center; justify-content: center; gap: 8px; }
+  .sec svg.i { width: 18px; height: 18px; }
+  .danger.arm { background: rgba(239,83,80,0.15); }
+  .box { border: 1px solid var(--hc-line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .lbl { font-size: 12px; color: var(--secondary-text-color); }
+  .prev { font-size: 13px; line-height: 1.45; min-height: 19px; }
+  .prev b { font-weight: 500; }
+  .prev.bad { color: #ef5350; }
+  @media (prefers-reduced-motion: reduce) { .face.snap, .act, .act button, .le.hold .face::before { transition: none !important; } .le.flash .face { animation: none; } }
 `;
 
 const CH_ICON = {
@@ -5067,6 +5452,7 @@ const CH_ICON = {
   tick: '<path d="M5 12.5l4.5 4.5L19 7.5"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
   search: '<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5L20 20"/>',
+  bin: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
 };
 const chIcon = (n) => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${CH_ICON[n] || ICON[n]}</svg>`;
 
@@ -5076,6 +5462,15 @@ class ChoresCard extends HTMLElement {
       throw new Error("chores-card: at least two people are required");
     this._cfg = { page: 'main', ...config };
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
+    if (!this._swipe) {
+      this._swipe = new ChSwipe(this.shadowRoot, {
+        open: (uid, changing) => this._dialog('entry', { uid, changing }),
+        remove: (uid) => this._removeEntry(uid),
+        menu: (uid, x, y) => this._entryMenu(uid, x, y),
+        idle: () => this._render(),
+      });
+      if (this.isConnected) this._swipe.connect();
+    }
     this._q = this._q || '';
     this._sq = this._sq || '';
     this._filter = this._filter || 'all';
@@ -5101,12 +5496,17 @@ class ChoresCard extends HTMLElement {
     if (this._hass && !this._subs) this._subscribe();
     clearInterval(this._tick);
     this._tick = setInterval(() => this._render(), 60000);
+    if (this._swipe) {
+      this._swipe.disconnect();
+      this._swipe.connect();
+    }
   }
 
   disconnectedCallback() {
     clearInterval(this._tick);
     (this._subs || []).forEach((u) => u());
     this._subs = null;
+    if (this._swipe) this._swipe.disconnect();
   }
 
   getCardSize() {
@@ -5240,6 +5640,89 @@ class ChoresCard extends HTMLElement {
     }
   }
 
+  /* ---------- log entries: remove, put back, move ---------- */
+
+  async _removeEntry(uid) {
+    const e = this._m && this._m.log.find((x) => x.uid === uid);
+    if (!e) return this._render(true);
+    if (this._toast && this._toast.k === uid) this._toast = null;
+    try {
+      await chRemoveEntry(this._hass, uid);
+      chToast(this, `Removed ${e.label}`, () => this._restoreEntry(e));
+    } catch (err) {
+      this._fail(err);
+    }
+  }
+
+  async _restoreEntry(e) {
+    try {
+      await chRestoreEntry(this._hass, e);
+      this._flashRow(e.uid);
+    } catch (err) {
+      this._fail(err);
+    }
+  }
+
+  // After the dialog has moved an entry: show where it went, with an Undo that puts it back.
+  _moved(e, t) {
+    this._flashRow(e.uid);
+    chToast(this, `${e.label} moved to ${chWhenLow(t)}`, async () => {
+      try {
+        await chSetEntryTime(this._hass, e.uid, e.t);
+        this._flashRow(e.uid);
+      } catch (err) {
+        this._fail(err);
+      }
+    });
+  }
+
+  _flashRow(uid) {
+    this._flashUid = { uid, until: Date.now() + 2000 };
+    this._render(true);
+    setTimeout(() => {
+      const r = this.shadowRoot.querySelector(`.le.sw[data-uid="${CSS.escape(uid)}"]`);
+      if (r) r.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }, 150);
+  }
+
+  _rowFlash(uid) {
+    return this._flashUid && this._flashUid.uid === uid && Date.now() < this._flashUid.until ? ' flash' : '';
+  }
+
+  _fail(err) {
+    this._err = `Didn't work: ${(err && err.message) || err}`;
+    this._render(true);
+    setTimeout(() => {
+      this._err = null;
+      this._render(true);
+    }, 6000);
+  }
+
+  _entryMenu(uid, x, y) {
+    const e = this._m && this._m.log.find((v) => v.uid === uid);
+    if (!e) return;
+    chMenu(
+      `${e.label} · ${clock(new Date(e.t))}`,
+      [
+        { icon: 'clock', text: 'Change time…', run: () => this._dialog('entry', { uid, changing: true }) },
+        { icon: 'list', text: 'Details…', run: () => this._dialog('entry', { uid }) },
+        '-',
+        {
+          icon: 'bin',
+          text: 'Remove',
+          red: true,
+          run: () => {
+            const row = this.shadowRoot.querySelector(`.le.sw[data-uid="${CSS.escape(uid)}"]`);
+            if (row) this._swipe._remove(row);
+            else this._removeEntry(uid);
+          },
+        },
+      ],
+      x,
+      y
+    );
+  }
+
   _errLine() {
     return this._err ? `<div class="err">${esc(this._err)}</div>` : '';
   }
@@ -5303,6 +5786,10 @@ class ChoresCard extends HTMLElement {
     const parts = this._mainPage(m);
     Object.keys(parts).forEach((k) => {
       if (!force && this._parts[k] === parts[k]) return;
+      if (k === 'recent' && this._swipe && this._swipe.busy()) {
+        this._parts[k] = null; // drawn once the row is let go of or closed
+        return;
+      }
       this._parts[k] = parts[k];
       const el = root.querySelector(`.p-${k}`);
       el.innerHTML = parts[k];
@@ -5425,8 +5912,9 @@ class ChoresCard extends HTMLElement {
       .map((e) => {
         const p = m.people.find((x) => x.key === e.who);
         const undo = e.k && e.by === m.me.key && now - e.t < CH_UNDO_MS ? `<button class="ghost" data-act="undo" data-k="${esc(e.k)}">Undo</button>` : '';
-        return `<div class="le">${chDot(p)}<div class="grow"><span class="nm">${esc(e.label)}</span><span class="sub">${esc(p ? p.name : e.who)} · ${chWhen(e.t)}</span></div>${undo}
-          <span class="pts ${e.pts === null ? 'wait' : ''}">${e.pts === null ? 'Not scored' : `+${e.pts}`}</span></div>`;
+        const inner = `${chDot(p)}<div class="grow"><span class="nm">${esc(e.label)}</span><span class="sub">${esc(p ? p.name : e.who)} · ${chWhen(e.t)}${e.logged ? ' · time changed' : ''}</span></div>${undo}
+          <span class="pts ${e.pts === null ? 'wait' : ''}">${e.pts === null ? 'Not scored' : `+${e.pts}`}</span>`;
+        return chEntryRow(e, p, inner, this._rowFlash(e.uid));
       })
       .join('');
     const recentCard = `<ha-card style="gap:4px">
@@ -5591,15 +6079,18 @@ class ChoresCard extends HTMLElement {
       days[days.length - 1].items.push(e);
     });
     const shown = days.slice(0, this._days);
-    root.querySelector('.hlist').innerHTML = shown.length
+    // Not under a finger or an open row: it's drawn once that's let go of or closed.
+    if (!(this._swipe && this._swipe.busy()))
+      root.querySelector('.hlist').innerHTML = shown.length
       ? shown
           .map((day) => {
             const tot = m.people.map((p) => `${p.name} ${day.items.filter((e) => e.who === p.key).reduce((s, e) => s + (e.pts || 0), 0)}`).join(' · ');
             const rows = day.items
               .map((e) => {
                 const p = m.people.find((x) => x.key === e.who);
-                return `<button class="le btn" data-act="entry" data-uid="${esc(e.uid)}"><span class="tm">${clock(new Date(e.t))}</span>${chDot(p)}
-                  <span class="nm grow">${esc(e.label)}</span><span class="pts ${e.pts === null ? 'wait' : ''}">${e.pts === null ? 'Not scored' : `+${e.pts}`}</span></button>`;
+                const inner = `<span class="tm">${clock(new Date(e.t))}</span>${chDot(p)}
+                  <span class="nm grow">${esc(e.label)}</span><span class="pts ${e.pts === null ? 'wait' : ''}">${e.pts === null ? 'Not scored' : `+${e.pts}`}</span>`;
+                return chEntryRow(e, p, inner, this._rowFlash(e.uid));
               })
               .join('');
             return `<ha-card style="gap:0"><div class="hdr" style="margin-bottom:4px;align-items:baseline"><h2>${esc(chDayTitle(day.t))}</h2><span class="sub">${esc(tot)}</span></div>${rows}</ha-card>`;
@@ -5633,14 +6124,21 @@ class ChoresDialog extends HTMLElement {
         <div class="body"></div>
       </div>`;
     const r = this.shadowRoot;
-    r.querySelector('.scrim').addEventListener('click', () => this.close());
+    if (mode === 'entry') {
+      const e = this._model().log.find((x) => x.uid === opts.uid);
+      this._pick = e ? chPickFrom(e.t, !!opts.changing) : { changing: false };
+    }
+    // Only a click that started on the scrim closes it: a hold opens the dialog under the finger, and letting go mustn't close it.
+    const scrim = r.querySelector('.scrim');
+    scrim.addEventListener('pointerdown', () => (this._scrimDown = true));
+    scrim.addEventListener('click', () => this._scrimDown && this.close());
     r.querySelector('.x').addEventListener('click', () => this.close());
     this._onKey = (e) => e.key === 'Escape' && this.close();
     document.addEventListener('keydown', this._onKey);
     document.body.appendChild(this);
     this._unsub = [chSubscribe(this._hass, () => this._live())];
     this._render();
-    const first = mode === 'new' ? r.querySelector('input.tx') : null;
+    const first = mode === 'new' || (mode === 'entry' && opts.changing) ? r.querySelector('input.tx') : null;
     (first || r.querySelector('.x')).focus();
   }
 
@@ -5665,7 +6163,9 @@ class ChoresDialog extends HTMLElement {
 
   // Redraw on list changes only where nothing is being typed or picked.
   _live() {
-    if (this._mode === 'entry' || this._mode === 'details') this._render();
+    if (this._mode === 'entry' && this._pick && this._pick.changing && this.shadowRoot.querySelector('#tIn') && this._model().log.some((x) => x.uid === this._o.uid))
+      this._prev(); // the time boxes may be in use: only the preview changes
+    else if (this._mode === 'entry' || this._mode === 'details') this._render();
     else if (this._mode === 'words') {
       // Only the list: the boxes may be being typed in.
       const l = this.shadowRoot.querySelector('.wlist');
@@ -5698,6 +6198,21 @@ class ChoresDialog extends HTMLElement {
       wf.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), wt.focus()));
       wt.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), this._act('addword', {})));
     }
+    // The time boxes: typing only changes the preview and the button, so a phone's picker stays open.
+    [
+      ['#tIn', 'time'],
+      ['#dIn', 'date'],
+    ].forEach(([sel, k]) => {
+      const el = r.querySelector(sel);
+      if (!el) return;
+      const set = () => {
+        this._pick[k] = el.value;
+        this._prev();
+      };
+      el.addEventListener('input', set);
+      el.addEventListener('change', set);
+      el.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), this._act('settime', {})));
+    });
     const name = r.querySelector('#cname');
     if (name) {
       name.value = this._name;
@@ -5830,13 +6345,43 @@ class ChoresDialog extends HTMLElement {
     const p = m.people.find((x) => x.key === e.who);
     const by = m.people.find((x) => x.key === e.by);
     const d = new Date(e.t);
+    const pk = this._pick;
+    let change = `<button class="sec" data-act="change">${chIcon('clock')}Change the time</button>`;
+    if (pk.changing) {
+      const st = chPickStatus(pk, e, m);
+      change = `<div class="box">
+        <span class="lbl">When did ${esc(p ? p.name : e.who)} do it?</span>
+        <div class="fl" role="group" aria-label="Day">${['Today', 'Yesterday', 'Another day']
+          .map((n, i) => `<button class="fc ${pk.day === i ? 'on' : ''}" data-act="day" data-day="${i}" aria-pressed="${pk.day === i}">${n}</button>`)
+          .join('')}</div>
+        <div class="${pk.day === 2 ? 'two' : ''}">${pk.day === 2 ? `<input class="tx" type="date" id="dIn" value="${esc(pk.date)}" aria-label="Date">` : ''}
+          <input class="tx" type="time" id="tIn" value="${esc(pk.time)}" aria-label="Time"></div>
+        <div class="prev${st.bad ? ' bad' : ''}" id="prev" role="status">${st.prev}</div>
+        <button class="pri" id="save" data-act="settime" ${st.ok ? '' : 'disabled'}>Set time</button></div>`;
+    }
     return [
       e.label,
       `<div class="sub" style="font-size:14px;color:var(--primary-text-color)">${esc(p ? p.name : e.who)} · ${esc(d.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' }))} at ${clock(d)}</div>
        <div class="sub">${e.pts === null ? 'Not scored yet' : `${e.pts} points`}${by && by !== p ? ` · logged by ${esc(by.name)}` : ''}</div>
-       <button class="sec danger" data-act="remove">${this._confirm ? 'Tap again to remove it' : 'Remove this entry'}</button>
-       <button class="pri" data-act="close">Close</button>`,
+       ${e.logged ? `<div class="sub">Logged ${esc(chWhenLow(e.logged))}, time set afterwards.</div>` : ''}
+       ${change}
+       <button class="sec danger${this._confirm ? ' arm' : ''}" data-act="remove">${this._confirm ? 'Tap again to remove it' : 'Remove this entry'}</button>
+       <button class="sec" data-act="close">Close</button>`,
     ];
+  }
+
+  // Only the preview and the Set time button, so the time boxes aren't redrawn while in use.
+  _prev() {
+    const r = this.shadowRoot;
+    const prev = r.querySelector('#prev');
+    const save = r.querySelector('#save');
+    const m = this._model();
+    const e = m.log.find((x) => x.uid === this._o.uid);
+    if (!prev || !save || !e) return;
+    const st = chPickStatus(this._pick, e, m);
+    prev.innerHTML = st.prev;
+    prev.classList.toggle('bad', st.bad);
+    save.disabled = !st.ok;
   }
 
   async _act(a, d) {
@@ -5915,9 +6460,23 @@ class ChoresDialog extends HTMLElement {
             if (this.isConnected) this._render();
           }, 4000);
         } else {
-          await chRemoveEntry(h, this._o.uid);
-          return this.close();
+          this.close();
+          return this._card._removeEntry(this._o.uid);
         }
+      } else if (a === 'change') {
+        this._pick.changing = true;
+        this._render();
+        const t = this.shadowRoot.querySelector('#tIn');
+        if (t) t.focus();
+        return;
+      } else if (a === 'day') this._pick.day = Number(d.day);
+      else if (a === 'settime') {
+        const e = m.log.find((x) => x.uid === this._o.uid);
+        if (!e || !chPickStatus(this._pick, e, m).ok) return;
+        const t = chPicked(this._pick);
+        await chSetEntryTime(h, e.uid, t);
+        this.close();
+        return this._card._moved(e, t);
       }
     } catch (e) {
       this._err = `Didn't work: ${(e && e.message) || e}`;

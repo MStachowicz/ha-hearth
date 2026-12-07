@@ -36,6 +36,7 @@ SCHEMA_LOG = vol.Schema(
     }
 )
 SCHEMA_REMOVE = vol.Schema({vol.Required("id"): cv.string})
+SCHEMA_ENTRY_TIME = vol.Schema({vol.Required("id"): cv.string, vol.Required("time"): cv.datetime})
 SCHEMA_ADD = vol.Schema(
     {
         vol.Required("name"): cv.string,
@@ -110,6 +111,10 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
         _data(hass).remove_entry(call.data["id"])
 
     @callback
+    def set_entry_time(call: ServiceCall) -> ServiceResponse:
+        return {"entry": _data(hass).set_entry_time(call.data["id"], call.data["time"])}
+
+    @callback
     def add_chore(call: ServiceCall) -> ServiceResponse:
         data = _data(hass)
         chore = data.add_chore(
@@ -150,6 +155,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     opt = SupportsResponse.OPTIONAL
     hass.services.async_register(DOMAIN, "log_chore", log_chore, SCHEMA_LOG, opt)
     hass.services.async_register(DOMAIN, "remove_entry", remove_entry, SCHEMA_REMOVE)
+    hass.services.async_register(DOMAIN, "set_entry_time", set_entry_time, SCHEMA_ENTRY_TIME, opt)
     hass.services.async_register(DOMAIN, "add_chore", add_chore, SCHEMA_ADD, opt)
     hass.services.async_register(DOMAIN, "update_chore", update_chore, SCHEMA_UPDATE, opt)
     hass.services.async_register(DOMAIN, "set_score", set_score, SCHEMA_SCORE, opt)
