@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.19.0';
+const HC_VERSION = '0.19.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -2871,6 +2871,22 @@ const dewPoint = (t, rh) => {
 const f1 = (x) => (Number.isFinite(x) ? x.toFixed(1) : '–');
 const FP_FLAME = 'M0-15c2 5 9 9 9 17a9 9 0 0 1-18 0c0-4 2-6 4-8 0 4 2 5 4 5 0-5-2-9 1-14z';
 const FP_DROP = 'M0-14C5-6 9-1 9 4a9 9 0 0 1-18 0c0-5 4-10 9-18z'; // spans x -9..9, y -14..13
+// Where a dew point's drop and number go, centred on (cx, cy), for text len wide.
+function fpSubPlace(cx, cy, fs, len, drop) {
+  const y = (cy + 0.355 * fs).toFixed(1); // puts the digits' middle on cy
+  if (!drop) return { x: (cx - len / 2).toFixed(1), y };
+  const s = (0.76 * fs) / 27;
+  const dw = 18 * s;
+  const gap = 0.16 * fs;
+  const x0 = cx - (dw + gap + len) / 2;
+  return { x: (x0 + dw + gap).toFixed(1), y, tr: `translate(${(x0 + dw / 2).toFixed(1)} ${(cy + 0.5 * s).toFixed(1)}) scale(${s.toFixed(3)})` };
+}
+// The text's width before it can be measured (a card drawn while out of sight).
+function fpTextGuess(str, fs) {
+  let w = 0;
+  for (const ch of String(str)) w += /[0-9]/.test(ch) ? 0.56 : /[.,]/.test(ch) ? 0.28 : ch === '°' ? 0.4 : ch === '–' || ch === '-' || ch === '−' ? 0.56 : ch === '%' ? 0.9 : 0.55;
+  return w * fs;
+}
 const BAD = ['unavailable', 'unknown'];
 
 // "70,225 118,225" or [[70,225],[118,225]] -> [[70,225],[118,225]]
@@ -2973,6 +2989,8 @@ class FloorPlanCard extends HTMLElement {
     // Open windows show how long they've been open; refresh once a minute.
     this._tick = setInterval(() => this._hass && this._render(), 60000);
     if (this._hass && this._cfg) this._render();
+    // The view may only be laid out a moment after it's attached.
+    requestAnimationFrame(() => this.isConnected && !this._laidOut && this._layout());
   }
 
   disconnectedCallback() {
@@ -3093,8 +3111,11 @@ class FloorPlanCard extends HTMLElement {
       if (showSub) {
         const v = rd.off ? 'offline' : sub === 'humidity' ? (Number.isFinite(rd.rh) ? `${Math.round(rd.rh)}%` : '–') : `${f1(rd.dp)}°`;
         const damp = !rd.off && rd.dp - this._houseDp(r) > 2;
-        const drop = rd.off ? '' : `<path class="drop" d="${FP_DROP}"/>`;
-        txt += `<g class="sub${damp ? ' damp' : ''}" data-cx="${cx}" data-cy="${y}" data-fs="${subFs}">${drop}<text class="s" style="font-size:${subFs}px">${v}</text></g>`;
+        // Placed from a guess at the text's width, so it's in the right place even if it
+        // can't be measured yet; _layout() then measures it.
+        const p = fpSubPlace(cx, y, subFs, fpTextGuess(v, subFs), !rd.off);
+        const drop = rd.off ? '' : `<path class="drop" d="${FP_DROP}" transform="${p.tr}"/>`;
+        txt += `<g class="sub${damp ? ' damp' : ''}" data-cx="${cx}" data-cy="${y}" data-fs="${subFs}">${drop}<text class="s" x="${p.x}" y="${p.y}" style="font-size:${subFs}px">${v}</text></g>`;
       }
     }
     if (txt) txt = `<g class="tx" data-cx="${cx}" data-cy="${cy}">${txt}</g>`;
@@ -3189,7 +3210,7 @@ class FloorPlanCard extends HTMLElement {
     this._layout();
     // getBBox is empty while the card is hidden (another tab): lay out again once it shows.
     if (!this._ro) {
-      this._ro = new ResizeObserver(() => this._laidOut === false && this._layout());
+      this._ro = new ResizeObserver(() => !this._laidOut && this._layout());
       this._ro.observe(this);
     }
   }
@@ -3210,18 +3231,12 @@ class FloorPlanCard extends HTMLElement {
       const cx = +g.dataset.cx;
       const cy = +g.dataset.cy;
       const fs = +g.dataset.fs;
-      t.setAttribute('y', (cy + 0.355 * fs).toFixed(1)); // puts the digits' middle on cy
       const len = t.getComputedTextLength();
-      if (!d) {
-        t.setAttribute('x', (cx - len / 2).toFixed(1));
-        continue;
-      }
-      const s = (0.76 * fs) / 27;
-      const dw = 18 * s;
-      const gap = 0.16 * fs;
-      const x0 = cx - (dw + gap + len) / 2;
-      d.setAttribute('transform', `translate(${(x0 + dw / 2).toFixed(1)} ${(cy + 0.5 * s).toFixed(1)}) scale(${s.toFixed(3)})`);
-      t.setAttribute('x', (x0 + dw + gap).toFixed(1));
+      if (!len) continue; // keep the guessed place
+      const p = fpSubPlace(cx, cy, fs, len, !!d);
+      t.setAttribute('x', p.x);
+      t.setAttribute('y', p.y);
+      if (d) d.setAttribute('transform', p.tr);
     }
     for (const g of root.querySelectorAll('.room')) {
       const tx = g.querySelector('.tx');
