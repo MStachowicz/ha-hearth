@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.19.1';
+const HC_VERSION = '0.19.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -2995,6 +2995,8 @@ class FloorPlanCard extends HTMLElement {
 
   disconnectedCallback() {
     clearInterval(this._tick);
+    clearTimeout(this._retry);
+    this._tries = 0;
     if (this._ro) this._ro.disconnect();
     this._ro = null;
     if (this._dlg) this._dlg.close(); // e.g. after going to another view
@@ -3220,11 +3222,16 @@ class FloorPlanCard extends HTMLElement {
   _layout() {
     const root = this.shadowRoot;
     const svgs = [...root.querySelectorAll('.fl > svg')];
+    clearTimeout(this._retry);
     if (!svgs.length || !svgs[0].getBoundingClientRect().width) {
       this._laidOut = false;
+      // On the page but not laid out yet: try again shortly, for up to 10 seconds.
+      // (Out of the page, connectedCallback and the ResizeObserver bring it back.)
+      if (this.isConnected && (this._tries = (this._tries || 0) + 1) <= 40) this._retry = setTimeout(() => !this._laidOut && this._layout(), 250);
       return;
     }
     this._laidOut = true;
+    this._tries = 0;
     for (const g of root.querySelectorAll('.sub')) {
       const t = g.querySelector('text');
       const d = g.querySelector('path');
