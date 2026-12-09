@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.19.3';
+const HC_VERSION = '0.20.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -4879,6 +4879,11 @@ const SEC_CSS = `
   .chip.ok { color: #4caf50; } .chip.warn { color: #f5b041; background: rgba(245,176,65,0.16); }
   .chip.bad { color: #ef5350; background: rgba(239,83,80,0.16); } .chip.on { color: var(--primary-text-color); }
   .grp { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--secondary-text-color); margin: 6px 0 0; }
+  .row.tap { cursor: pointer; margin: 0 -8px; padding: 0 8px; border-radius: 12px; -webkit-tap-highlight-color: transparent; outline: none; }
+  .row.tap:active, .row.tap:focus-visible { background: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
+  .row.tap .chv { color: var(--secondary-text-color); transition: transform .2s ease; }
+  .row.tap[aria-expanded="true"] .chv { transform: rotate(90deg); }
+  .dlist { display: flex; flex-direction: column; gap: 4px; margin: 2px 0 6px 48px; }
   button { font: inherit; color: inherit; cursor: pointer; -webkit-tap-highlight-color: transparent; }
   /* status */
   .hero { display: flex; align-items: center; gap: 14px; }
@@ -5032,6 +5037,9 @@ class SecurityCard extends HTMLElement {
     const root = this.shadowRoot;
     root.querySelectorAll('[data-hold]').forEach((el) => attachHold(el, () => this._act(el.dataset.hold)));
     root.querySelectorAll('[data-act]').forEach((el) => el.addEventListener('click', () => this._act(el.dataset.act, el.dataset)));
+    root.querySelectorAll('[data-act][role="button"]').forEach((el) => el.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); this._act(el.dataset.act, el.dataset); }
+    }));
   }
 
   async _act(what, data = {}) {
@@ -5048,6 +5056,7 @@ class SecurityCard extends HTMLElement {
       else if (what === 'settings') navigate(c.settings_path || `${location.pathname.replace(/\/[^/]*$/, '')}/security-settings`);
       else if (what === 'filter') { this._filter = data.f; this._render(true); }
       else if (what === 'more') { this._logN += 20; this._render(true); }
+      else if (what === 'doorlist') { this._showDoors = !this._showDoors; this._render(true); const r = this.shadowRoot.querySelector('.row.tap[data-act="doorlist"]'); if (r) r.focus({ preventScroll: true }); }
       else if (what === 'num') {
         const s = h.states[data.e];
         if (!s) return;
@@ -5183,8 +5192,9 @@ class SecurityCard extends HTMLElement {
       const lights = h.states[c.settings && c.settings.alarm_lights] && h.states[c.settings.alarm_lights].state === 'on';
       const col = SEC_COL[st.mode];
       return `<ha-card><h2>Watching <span class="chip">${watched.length - leftOut.length} of ${watched.length}</span></h2>
-        <div class="row"><span class="ic" style="color:${col};background:color-mix(in srgb, ${col} 16%, transparent)">${secSvg('doorShut')}</span>
-          <span class="grow">${!opened.length && !leftOut.length ? `<span class="nm">All ${watched.length}${st.mode === 'Night' ? ' downstairs' : ''} doors and windows shut</span>` : `<span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : leftOut.length === 1 ? `All shut except ${esc(leftOut[0].name)}, left out below` : `All shut except ${leftOut.length}, left out below`}</span>`}</span></div>
+        <div class="row tap" data-act="doorlist" role="button" tabindex="0" aria-expanded="${!!this._showDoors}" aria-label="Doors and windows: ${this._showDoors ? 'hide' : 'show'} the list"><span class="ic" style="color:${col};background:color-mix(in srgb, ${col} 16%, transparent)">${secSvg('doorShut')}</span>
+          <span class="grow">${!opened.length && !leftOut.length ? `<span class="nm">All ${watched.length}${st.mode === 'Night' ? ' downstairs' : ''} doors and windows shut</span>` : `<span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : leftOut.length === 1 ? `All shut except ${esc(leftOut[0].name)}, left out below` : `All shut except ${leftOut.length}, left out below`}</span>`}</span>${icon('chev', 'i chv')}</div>
+        ${this._showDoors ? this._doorList() : ''}
         ${leftOut.map((d) => `<div class="row"><span class="ic warn">${secSvg(isDoorEnt(d.entity) ? 'door' : 'window')}</span><span class="grow"><span class="nm">${esc(d.name)}</span><span class="sub" style="color:#f5b041">Left out: open when it armed. It joins as soon as it's shut.</span></span></div>`).join('')}
         ${free.length ? `<div class="row"><span class="ic">${secSvg('window')}</span><span class="grow"><span class="nm">Upstairs, ${free.length}</span><span class="sub">Not armed at night: free to open on a hot night</span></span><span class="chip">Not armed</span></div>` : ''}
         <h2 style="margin-top:8px">If something opens</h2>
@@ -5217,7 +5227,10 @@ class SecurityCard extends HTMLElement {
     rows.push(row('bulb', 'Nothing switched by hand since', laAt ? `Last switched by hand ${sinceText(laAt)}` : 'Nothing switched by hand yet', actOk ? 'Yes' : zoneOutSince ? 'No' : 'Waiting', actOk ? 'ok' : ''));
     const names = onNow.map((e) => (h.states[e].attributes.friendly_name || e));
     rows.push(row('tv', 'TV, PS5 and Sonos off', names.length ? `${names.join(', ')} ${names.length > 1 ? 'are' : 'is'} on` : 'All off', names.length ? 'Not yet' : 'Yes', names.length ? '' : 'ok'));
-    rows.push(row(openNow.length ? 'window' : 'windowShut', 'Doors and windows shut', openNow.length ? `${openNow.map((d) => d.name).join(', ')} open: ${openNow.length > 1 ? 'they' : 'it'}'d be left out until shut` : 'All shut', openNow.length ? 'Left out' : 'Yes', openNow.length ? 'warn' : 'ok', openNow.length ? 'warn' : ''));
+    // Tapping the doors and windows row opens the full list under it.
+    rows.push(row(openNow.length ? 'window' : 'windowShut', 'Doors and windows shut', openNow.length ? `${openNow.map((d) => d.name).join(', ')} open: ${openNow.length > 1 ? 'they' : 'it'}'d be left out until shut` : `All ${doors.length} shut`, openNow.length ? 'Left out' : 'Yes', openNow.length ? 'warn' : 'ok', openNow.length ? 'warn' : '')
+      .replace('<div class="row">', `<div class="row tap" data-act="doorlist" role="button" tabindex="0" aria-expanded="${!!this._showDoors}" aria-label="Doors and windows: ${this._showDoors ? 'hide' : 'show'} the list">`)
+      .replace(/<\/div>$/, `${icon('chev', 'i chv')}</div>${this._showDoors ? this._doorList() : ''}`));
     return `<ha-card><h2>Arms Away by itself when…</h2>${rows.join('')}
       <div class="sub">Once you've both been out for ${armAfter} min with everything ticked, it arms and tells both phones. If the phones say you're out but something's missing, it asks instead.</div></ha-card>`;
   }
@@ -5225,10 +5238,16 @@ class SecurityCard extends HTMLElement {
   /* ---------- doors and windows ---------- */
 
   _doors() {
+    const open = this._doorItems().filter((d) => d.open).length;
+    return `<ha-card style="gap:4px"><h2 style="margin-bottom:4px">Doors and windows ${open ? `<span class="chip warn">${open} open</span>` : '<span class="chip ok">All shut</span>'}</h2>
+      ${this._doorList(true)}</ha-card>`;
+  }
+
+  // Every door and window by floor: its own card (the "doors" part), or opened under the checklist's doors row.
+  _doorList(plain) {
     const h = this._hass;
     const st = secState(h, this._cfg);
     const doors = this._doorItems();
-    const open = doors.filter((d) => d.open).length;
     const item = (d) => {
       const left = st.armed && d.open && st.armedAt && d.since < st.armedAt && (st.mode === 'Away' || d.floor === 'down');
       const sub = d.off ? 'Offline' : `${d.open ? 'Open' : 'Closed'} · ${d.open ? `since ${sinceText(d.since)}` : sinceText(d.since)}${left ? ' · left out' : ''}`;
@@ -5238,9 +5257,9 @@ class SecurityCard extends HTMLElement {
     };
     const down = doors.filter((d) => d.floor === 'down');
     const up = doors.filter((d) => d.floor !== 'down');
-    return `<ha-card style="gap:4px"><h2 style="margin-bottom:4px">Doors and windows ${open ? `<span class="chip warn">${open} open</span>` : '<span class="chip ok">All shut</span>'}</h2>
-      <p class="grp">Downstairs · Away and Night</p>${down.map(item).join('')}
-      <p class="grp" style="margin-top:10px">Upstairs · Away only</p>${up.map(item).join('')}</ha-card>`;
+    const list = `<p class="grp">Downstairs · Away and Night</p>${down.map(item).join('')}
+      <p class="grp" style="margin-top:10px">Upstairs · Away only</p>${up.map(item).join('')}`;
+    return plain ? list : `<div class="dlist">${list}</div>`;
   }
 
   /* ---------- how it knows it's you ---------- */
