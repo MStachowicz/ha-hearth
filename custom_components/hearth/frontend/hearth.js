@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.19.2';
+const HC_VERSION = '0.19.3';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -5145,7 +5145,7 @@ class SecurityCard extends HTMLElement {
       const sub = st.mode === 'Night' ? 'Downstairs armed' : homeText;
       head = `<div class="badge" style="background:${col};color:${SEC_ON[st.mode]}">${secSvg(st.mode === 'Night' ? 'moon' : 'shield')}</div>
         <div class="grow"><h1 class="title">${st.mode === 'Night' ? 'Night' : 'Armed · Away'}</h1><div class="sub" style="font-size:13px">${esc([sub, st.modeSince ? `since ${sinceText(st.modeSince)}` : ''].filter(Boolean).join(' · '))}</div></div>`;
-      btns = `<button class="hb" data-hold="disarm" style="--c:${SEC_COL.Disarmed}" aria-label="Disarm: hold"><span class="hic">${holdRing(SEC_COL.Disarmed)}${secSvg('shield')}</span><span class="grow"><span class="nm b">Disarm</span><span class="sub hsub">Hold${st.mode === 'Away' ? ' · or just come home: it disarms by itself' : ''}</span></span></button>`;
+      btns = `<div class="btns"><button class="hb" data-hold="disarm" style="--c:${SEC_COL.Disarmed}" aria-label="Disarm: hold"><span class="hic">${holdRing(SEC_COL.Disarmed)}${secSvg('shield')}</span><span class="grow"><span class="nm b">Disarm</span><span class="sub hsub">Hold${st.mode === 'Away' ? ' · or just come home: it disarms by itself' : ''}</span></span></button></div>`;
     }
     const nightEnd = c.settings && h.states[c.settings.night_end] ? h.states[c.settings.night_end].state.slice(0, 5) : null;
     const note = st.mode === 'Night' && nightEnd ? `<div class="sub">Ends at ${nightEnd} at the latest, or as soon as one of you is up.</div>` : '';
@@ -5184,7 +5184,7 @@ class SecurityCard extends HTMLElement {
       const col = SEC_COL[st.mode];
       return `<ha-card><h2>Watching <span class="chip">${watched.length - leftOut.length} of ${watched.length}</span></h2>
         <div class="row"><span class="ic" style="color:${col};background:color-mix(in srgb, ${col} 16%, transparent)">${secSvg('doorShut')}</span>
-          <span class="grow"><span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : leftOut.length === 1 ? `All shut except ${esc(leftOut[0].name)}, left out below` : leftOut.length ? `All shut except ${leftOut.length}, left out below` : 'All shut'}</span></span></div>
+          <span class="grow">${!opened.length && !leftOut.length ? `<span class="nm">All ${watched.length}${st.mode === 'Night' ? ' downstairs' : ''} doors and windows shut</span>` : `<span class="nm">${st.mode === 'Night' ? `Downstairs, ${watched.length}` : `Every door and window, ${watched.length}`}</span><span class="sub">${opened.length ? `Open now: ${esc(opened.map((d) => d.name).join(', '))}` : leftOut.length === 1 ? `All shut except ${esc(leftOut[0].name)}, left out below` : `All shut except ${leftOut.length}, left out below`}</span>`}</span></div>
         ${leftOut.map((d) => `<div class="row"><span class="ic warn">${secSvg(isDoorEnt(d.entity) ? 'door' : 'window')}</span><span class="grow"><span class="nm">${esc(d.name)}</span><span class="sub" style="color:#f5b041">Left out: open when it armed. It joins as soon as it's shut.</span></span></div>`).join('')}
         ${free.length ? `<div class="row"><span class="ic">${secSvg('window')}</span><span class="grow"><span class="nm">Upstairs, ${free.length}</span><span class="sub">Not armed at night: free to open on a hot night</span></span><span class="chip">Not armed</span></div>` : ''}
         <h2 style="margin-top:8px">If something opens</h2>

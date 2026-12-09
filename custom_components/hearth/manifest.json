@@ -11,5 +11,5 @@
   "issue_tracker": "https://github.com/MStachowicz/ha-hearth/issues",
   "requirements": [],
   "single_config_entry": true,
-  "version": "0.19.2"
+  "version": "0.19.3"
 }
