@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.21.0';
+const HC_VERSION = '0.21.1';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -5163,7 +5163,7 @@ class SecurityCard extends HTMLElement {
       btns = `<div class="btns"><button class="hb" data-hold="disarm" style="--c:${SEC_COL.Disarmed}" aria-label="Disarm: hold"><span class="hic">${holdRing(SEC_COL.Disarmed)}${secSvg('shield')}</span><span class="grow"><span class="nm b">Disarm</span><span class="sub hsub">Hold${st.mode === 'Away' ? ' · or just come home: it disarms by itself' : ''}</span></span></button></div>`;
     }
     const nightEnd = c.settings && h.states[c.settings.night_end] ? h.states[c.settings.night_end].state.slice(0, 5) : null;
-    const note = st.mode === 'Night' && nightEnd ? `<div class="sub">Ends at ${nightEnd} at the latest, or as soon as one of you is up.</div>` : '';
+    const note = st.mode === 'Night' && nightEnd ? `<div class="sub">Ends at ${nightEnd}, or when you disarm it.</div>` : '';
     return `<ha-card style="gap:14px${st.armed ? `;border:1px solid color-mix(in srgb, ${col} 50%, transparent)` : ''}">
       <div class="hero">${head}<button class="gear" data-act="settings" aria-label="Security settings">${secSvg('gear')}</button></div>
       ${this._todayBar(st)}${note}${btns}${shadow}${err}</ha-card>`;
@@ -5276,16 +5276,14 @@ class SecurityCard extends HTMLElement {
     const ue = h.states[c.unlock_event];
     const uAt = ue && !['unknown', 'unavailable'].includes(ue.state) ? new Date(ue.state).getTime() : null;
     const people = (c.people || []).filter((p) => h.states[p.entity]);
-    const la = h.states[c.last_activity];
-    const laAt = la && la.attributes.timestamp ? la.attributes.timestamp * 1000 : 0;
+    const nightEnd = c.settings && h.states[c.settings.night_end] ? h.states[c.settings.night_end].state.slice(0, 5) : null;
     const row = (icon, name, sub, chip, cls = '', icls = '') =>
       `<div class="row"><span class="ic ${icls}">${secSvg(icon)}</span><span class="grow"><span class="nm">${esc(name)}</span><span class="sub">${esc(sub)}</span></span><span class="chip ${cls}">${esc(chip)}</span></div>`;
     return `<ha-card><h2>How it knows it's you</h2>
       ${row('key', 'Front door unlocked', `Access app, NFC tag, Darya's fingerprint or the Home view button${uAt ? ` · last ${sinceText(uAt)}` : ''}`, 'Disarms')}
       ${row('pin', 'A phone arrives home', people.map((p) => `${p.name}: ${h.states[p.entity].state === 'home' ? 'home' : 'out'}`).join(' · ') + ' · GPS', 'Disarms')}
-      ${row('wifi', 'A phone joins the home Wi-Fi', 'Not set up yet: needs the Wi-Fi sensor turned on in both phone apps', 'Later', '')}
+      ${nightEnd ? row('moon', `Night ends at ${nightEnd}`, 'Night turns itself off in the morning', 'Disarms') : ''}
       ${row('button', 'Hidden button', 'Not paired yet · double press disarms, hold arms Night', 'To do', 'warn', 'warn')}
-      ${row('bulb', "Someone's busy inside", `A wall switch or the TV (Away, if nothing opened since arming); also the PS5, a Sonos or a phone off charge after 05:00 (Night)${laAt ? ` · last ${sinceText(laAt)}` : ''}`, 'Disarms')}
       ${row('alert', 'Disarm in the alert', 'Both phones, during a warning or alarm', 'Disarms')}</ha-card>`;
   }
 
