@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.20.0';
+const HC_VERSION = '0.21.0';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -4946,7 +4946,7 @@ class SecurityCard extends HTMLElement {
     this._cfg = { parts: SEC_PARTS, ...config };
     if (!this.shadowRoot) this.attachShadow({ mode: 'open' });
     this._filter = this._filter || 'all';
-    this._logN = this._logN || 12;
+    this._logN = this._logN || Number(config.log_items) || 5;
     this._sig = null;
     this._render(true);
   }
@@ -5056,7 +5056,13 @@ class SecurityCard extends HTMLElement {
       else if (what === 'settings') navigate(c.settings_path || `${location.pathname.replace(/\/[^/]*$/, '')}/security-settings`);
       else if (what === 'filter') { this._filter = data.f; this._render(true); }
       else if (what === 'more') { this._logN += 20; this._render(true); }
-      else if (what === 'doorlist') { this._showDoors = !this._showDoors; this._render(true); const r = this.shadowRoot.querySelector('.row.tap[data-act="doorlist"]'); if (r) r.focus({ preventScroll: true }); }
+      else if (what === 'doorlist' || what === 'systemlist') {
+        if (what === 'doorlist') this._showDoors = !this._showDoors;
+        else this._showSystem = !this._showSystem;
+        this._render(true);
+        const r = this.shadowRoot.querySelector(`.row.tap[data-act="${what}"]`);
+        if (r) r.focus({ preventScroll: true });
+      }
       else if (what === 'num') {
         const s = h.states[data.e];
         if (!s) return;
@@ -5288,7 +5294,7 @@ class SecurityCard extends HTMLElement {
   _system() {
     const h = this._hass;
     const c = this._cfg;
-    const rows = (c.system || []).map((s) => {
+    const items = (c.system || []).map((s) => {
       let ok;
       let sub = s.sub || '';
       if (s.kind === 'doors') {
@@ -5301,9 +5307,17 @@ class SecurityCard extends HTMLElement {
         ok = !!st && st.state !== 'unavailable' && (s.kind !== 'bridge' || st.state === 'on');
         if (!ok) sub = 'Offline';
       }
-      return `<div class="row"><span class="ic ${ok ? '' : 'bad'}">${secSvg(s.icon || 'radio')}</span><span class="grow"><span class="nm">${esc(s.name)}</span><span class="sub">${esc(sub)}</span></span><span class="chip ${ok ? 'ok' : 'bad'}">${ok ? 'OK' : 'Offline'}</span></div>`;
+      return { name: s.name, ok, html: `<div class="row"><span class="ic ${ok ? '' : 'bad'}">${secSvg(s.icon || 'radio')}</span><span class="grow"><span class="nm">${esc(s.name)}</span><span class="sub">${esc(sub)}</span></span><span class="chip ${ok ? 'ok' : 'bad'}">${ok ? 'OK' : 'Offline'}</span></div>` };
     });
-    return `<ha-card><h2>System</h2>${rows.join('')}<div class="sub">If any of these goes offline for 5 min while armed, both phones are told.</div></ha-card>`;
+    // One row says whether everything is working; tapping it opens every item.
+    const bad = items.filter((i) => !i.ok);
+    const open = !!this._showSystem;
+    const summary = `<div class="row tap" data-act="systemlist" role="button" tabindex="0" aria-expanded="${open}" aria-label="System: ${open ? 'hide' : 'show'} every item">
+      <span class="ic" style="${bad.length ? 'color:#ef5350;background:rgba(239,83,80,0.15)' : 'color:#4caf50;background:rgba(76,175,80,0.15)'}">${secSvg(bad.length ? 'alert' : 'shieldOk')}</span>
+      <span class="grow"><span class="nm">${bad.length ? `${esc(bad.map((i) => i.name).join(', '))} offline` : 'Everything is working'}</span>
+      <span class="sub">${bad.length ? `${items.length - bad.length} of ${items.length} OK` : `All ${items.length} online`}</span></span>
+      <span class="chip ${bad.length ? 'bad' : 'ok'}">${bad.length ? `${bad.length} offline` : 'OK'}</span>${icon('chev', 'i chv')}</div>`;
+    return `<ha-card><h2>System</h2>${summary}${open ? `<div class="dlist">${items.map((i) => i.html).join('')}</div>` : ''}<div class="sub">If any of these goes offline for 5 min while armed, both phones are told.</div></ha-card>`;
   }
 
   /* ---------- log ---------- */
