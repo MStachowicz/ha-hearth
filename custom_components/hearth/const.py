@@ -1,7 +1,7 @@
 """Constants for Hearth."""
 
 DOMAIN = "hearth"
-VERSION = "0.21.1"
+VERSION = "0.21.2"
 
 # The dashboard cards ship inside the integration and load on every dashboard.
 FRONTEND_URL = "/hearth/hearth.js"

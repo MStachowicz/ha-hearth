@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.21.1';
+const HC_VERSION = '0.21.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -408,7 +408,9 @@ class HeatingThermostatCard extends HTMLElement {
     const a = this._stateObj().attributes;
     const step = Number(a.target_temp_step) || 0.5;
     const min = Math.max(this._cfg.min ?? 10, a.min_temp ?? T_MIN);
-    const max = Math.min(this._cfg.max ?? a.max_temp ?? T_MAX, a.max_temp ?? T_MAX);
+    // Cap at T_MAX unless the card sets its own max: Better Thermostat reports 35
+    // for rooms whose valves stop at 25, so the dial must not trust max_temp alone.
+    const max = Math.min(this._cfg.max ?? T_MAX, a.max_temp ?? T_MAX);
     const n = Math.round((max - min) / step) + 2; // index 0 = Off
     return { step, min, max, n };
   }
