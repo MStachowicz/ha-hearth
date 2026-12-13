@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.21.2';
+const HC_VERSION = '0.21.3';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -6686,7 +6686,8 @@ class ChoresCard extends HTMLElement {
       tot[p.key] = 0;
       cnt[p.key] = 0;
     });
-    m.log.filter((e) => now - e.t < 7 * CH_DAY).forEach((e) => {
+    // The big totals and the split are all time.
+    m.log.forEach((e) => {
       if (e.who in tot) {
         tot[e.who] += e.pts || 0;
         cnt[e.who]++;
@@ -6735,7 +6736,7 @@ class ChoresCard extends HTMLElement {
       .join('');
 
     const hero = `<ha-card style="gap:14px">
-      <div class="row"><div class="grow"><h1>Chores</h1><span class="sub" style="font-size:13px">Last 7 days · points from your scores</span></div>
+      <div class="row"><div class="grow"><h1>Chores</h1><span class="sub" style="font-size:13px">All time · points from your scores</span></div>
         <button class="icon-btn" data-act="go" data-to="all" aria-label="All chores">${chIcon('list')}</button></div>
       <div class="two">${person(a)}${person(b)}</div>
       <div style="display:flex;flex-direction:column;gap:6px">

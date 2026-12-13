@@ -296,7 +296,7 @@ history_path: /home-dashboard/chores-history  # optional: likewise chores-histor
 groups: [Kitchen, Cleaning, Laundry, Pets, Errands]  # optional: the order of groups
 ```
 
-- **main:** each person's points for the last 7 days and the split, points per week for 8 weeks, a "Log a chore" grid of the chosen person's most-logged chores (with Undo) and a search box over all the chores, the latest entries and who does what in each group.
+- **main:** each person's all-time points and the split, points per week for 8 weeks, a "Log a chore" grid of the chosen person's most-logged chores (with Undo) and a search box over all the chores, the latest entries and who does what in each group over the last 7 days.
 - **all:** every chore by group, with a log button per size. Tapping a name shows the scores, lets you change yours, or deletes the chore. Chores waiting for your score are listed at the top, and the search words at the bottom.
 - **history:** every entry, by day, with totals by month, a search box and a filter per person. Tapping an entry lets you remove it.
 
