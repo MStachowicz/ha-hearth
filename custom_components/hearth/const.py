@@ -1,7 +1,7 @@
 """Constants for Hearth."""
 
 DOMAIN = "hearth"
-VERSION = "0.21.3"
+VERSION = "0.22.0"
 
 # The dashboard cards ship inside the integration and load on every dashboard.
 FRONTEND_URL = "/hearth/hearth.js"
@@ -25,3 +25,16 @@ DEFAULT_WORDS = [
     ("trash", "bin"),
     ("food", "feeding"),
 ]
+
+# Thermostats: one subentry each, in Hearth's settings.
+SUBENTRY_THERMOSTAT = "thermostat"
+CONF_VALVES = "valves"
+CONF_SENSORS = "sensors"
+CONF_HUMIDITY = "humidity_sensors"
+CONF_WINDOWS = "windows"
+CONF_OPEN_DELAY = "open_delay"
+CONF_CLOSE_DELAY = "close_delay"
+CONF_MAX = "max_temp"
+CONF_CONTROL = "control"
+MIN_TEMP = 5.0
+DEFAULT_MAX = 25.0

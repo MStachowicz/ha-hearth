@@ -20,6 +20,63 @@
     },
     "error": { "no_people": "Pick at least one person." }
   },
+  "config_subentries": {
+    "thermostat": {
+      "entry_type": "Thermostat",
+      "initiate_flow": {
+        "user": "Add thermostat",
+        "reconfigure": "Change thermostat"
+      },
+      "step": {
+        "user": {
+          "title": "Add a room's thermostat",
+          "data": {
+            "name": "Name",
+            "valves": "Valves or thermostats to control",
+            "sensors": "Room temperature sensors",
+            "humidity_sensors": "Room humidity sensors",
+            "windows": "Windows and doors",
+            "open_delay": "Pause after a window has been open for",
+            "close_delay": "Start again after it has been shut for",
+            "max_temp": "Highest target",
+            "control": "Control the heating"
+          },
+          "data_description": {
+            "sensors": "With more than one, their average is used. Leave empty to go by the thermostat's own reading.",
+            "humidity_sensors": "Only shown, not used for heating.",
+            "windows": "The heating pauses while any of these is open.",
+            "control": "Turn off to only watch: the thermostat works out what it would do, but leaves the valves alone."
+          }
+        },
+        "reconfigure": {
+          "title": "Change this thermostat",
+          "data": {
+            "name": "Name",
+            "valves": "Valves or thermostats to control",
+            "sensors": "Room temperature sensors",
+            "humidity_sensors": "Room humidity sensors",
+            "windows": "Windows and doors",
+            "open_delay": "Pause after a window has been open for",
+            "close_delay": "Start again after it has been shut for",
+            "max_temp": "Highest target",
+            "control": "Control the heating"
+          },
+          "data_description": {
+            "sensors": "With more than one, their average is used. Leave empty to go by the thermostat's own reading.",
+            "humidity_sensors": "Only shown, not used for heating.",
+            "windows": "The heating pauses while any of these is open.",
+            "control": "Turn off to only watch: the thermostat works out what it would do, but leaves the valves alone."
+          }
+        }
+      },
+      "error": {
+        "no_name": "Give it a name.",
+        "no_valves": "Pick at least one valve or thermostat.",
+        "own_thermostat": "That's one of Hearth's own thermostats. Pick the valve or thermostat in the room.",
+        "valve_in_use": "Another Hearth thermostat already controls that one."
+      }
+    }
+  },
   "services": {
     "log_chore": {
       "name": "Log a chore",

@@ -1,4 +1,4 @@
-"""Hearth: dashboard cards for heating, security and chores, and the chores log behind them."""
+"""Hearth: dashboard cards for heating, security and chores, room thermostats, and the chores log."""
 
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from homeassistant.helpers.typing import ConfigType
 from .const import CONF_PEOPLE, DOMAIN, FRONTEND_URL, MAX_SCORE, MIN_SCORE, VERSION
 from .data import ChoresData, person_for_user
 
-PLATFORMS = [Platform.SENSOR]
+PLATFORMS = [Platform.CLIMATE, Platform.SENSOR]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 type HearthConfigEntry = ConfigEntry[ChoresData]

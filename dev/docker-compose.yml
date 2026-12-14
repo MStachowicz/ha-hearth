@@ -10,5 +10,6 @@ services:
     volumes:
       - ./ha-config:/config
       - ../custom_components/hearth:/config/custom_components/hearth:ro
+      - ./fake-valves:/config/custom_components/fake_valves:ro
     environment:
       - TZ=Europe/London

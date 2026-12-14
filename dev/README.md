@@ -20,6 +20,14 @@ node dev/test-search.mjs
 
 Checks what typical searches find (search words, spelling slips, ranking), then tries a few thousand generated searches and checks the highlighting never breaks the chore's name.
 
+## The thermostats' decisions (no Home Assistant)
+
+```sh
+python dev/test-heating.py
+```
+
+Checks `heating.py` on its own: hand-picked cases, then hundreds of simulated rooms over a day each, with lost and late messages, people turning the dial, open windows and valves dropping out. Without Python installed, use the test Home Assistant's: `docker cp dev/test-heating.py hearth-test-ha:/tmp/` and `docker exec hearth-test-ha python /tmp/test-heating.py`.
+
 ## The test Home Assistant (everything, including the Python part)
 
 A throwaway Home Assistant in Docker on http://localhost:8124, with Hearth mounted read-only from this repo. Its data stays in `dev/ha-config/` and its login in `dev/cred.json`; neither goes into git.
@@ -31,8 +39,22 @@ node test-hearth.mjs             # sets it up the first time, then tests the cho
 docker compose restart           # after any change to the Python code, and to check the data is kept
 node test-hearth.mjs after-restart
 node test-nonadmin.mjs           # a normal (non-admin) user can read, log and score
+node test-thermostat.mjs         # the thermostats, with fake valves (about 4 minutes; needs the lines below)
+docker compose restart
+node test-thermostat.mjs after-restart
 node seed.mjs                    # sample chores and entries, and a "Hearth test" dashboard
 docker compose stop              # when done
+```
+
+The thermostat tests need this in `dev/ha-config/configuration.yaml`, and an `automations.yaml` next to it containing `[]`:
+
+```yaml
+climate:
+  - platform: fake_valves
+timer:
+  fake_room_heating_override:
+    duration: "02:00:00"
+automation: !include automations.yaml
 ```
 
 On a brand-new copy, `test-hearth.mjs` does the onboarding itself: it makes the user `testadmin` with a random password and keeps it in `dev/cred.json`. To start again from nothing, stop it and delete `dev/ha-config/` and `dev/cred.json` (keep `configuration.yaml`).

@@ -1,6 +1,6 @@
 # Hearth
 
-A Home Assistant integration for running a home: dashboard cards for heating and hot water, security, quick actions and chores, plus the chores log behind them. It started as Heating Cards.
+A Home Assistant integration for running a home: dashboard cards for heating and hot water, security, quick actions and chores, plus room thermostats and the chores log behind them. It started as Heating Cards.
 
 Installing it loads every card on every dashboard by itself, so there's no dashboard resource to add, and it keeps the chores in Home Assistant's own storage (`.storage/hearth.chores`), which is included in backups.
 
@@ -19,6 +19,19 @@ The heating cards don't contain the heating logic. They expect automations that:
 
 1. apply the active schedule block's `temperature` to the thermostat (and turn it off outside blocks), and
 2. start the override timer when the thermostat is changed by hand, and go back to the schedule when the timer finishes.
+
+## Room thermostats
+
+A thermostat for a room whose radiator valves (or wall thermostat) are already in Home Assistant, driven by the room's own temperature sensors instead of the valve's, which sits by the radiator and reads too warm. Add one under Settings → Devices & services → Hearth → **Add thermostat**. It becomes an ordinary `climate` entity: Heat or Off, and a target.
+
+- **Sensors:** one or several, averaged. If one stops working the others are used; with none left it keeps the last reading for 10 minutes, then goes by the valve itself. With no sensors chosen it always does.
+- **Easing off:** a valve is opened wide while the room is well short of its target, and less and less as it gets close.
+- **Windows:** the heating pauses once a window has been open for the time you set, and starts again once it's shut. The room keeps its target meanwhile.
+- **Turning the dial** on the valve changes the room's target, and switching the valve off or on does the same to the room. The change has no parent context, so automations can tell it from one made by another automation.
+- **If the valve is out of reach**, the thermostat still takes new targets and sends them once it's back.
+- **Control the heating** off: it only watches. Its `valve_settings` attribute shows what it would set, which is a way to try it next to whatever controls the valve now.
+
+Attributes: `window_open`, `heating_blocked_by`, `controlling`, `valve_settings`, `valves_offline`, `sensors_offline`.
 
 ## Thermostat card
 
@@ -39,7 +52,7 @@ During an override the card also shows **Until hh:mm** (with "tomorrow" or the d
 
 ### Open windows
 
-If the thermostat pauses while a window is open (for example Better Thermostat with a window sensor), list the windows so the card can say which one:
+If the thermostat pauses while a window is open (Hearth's own room thermostats do, and so does Better Thermostat), list the windows so the card can say which one:
 
 ```yaml
 windows:                                   # contact sensors: entity ids, or {entity, name}
