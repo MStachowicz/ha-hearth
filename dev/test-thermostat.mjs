@@ -46,6 +46,7 @@ const base = {
 
 if (process.argv[2] === 'after-restart') {
   const r = await room();
+  ok(r.attributes.current_temperature === 20.5, `the last reading is used until the sensors are back (${r.attributes.current_temperature})`);
   ok(r.state === 'heat' && r.attributes.temperature === 21.5, `the target was kept (${r.state} ${r.attributes.temperature})`);
   ok(r.attributes.window_open === true, 'still paused by the window');
   await temp(1, 20); await temp(2, 20);
@@ -204,14 +205,15 @@ ok((await room()).attributes.current_temperature === 19, 'both out: holds the la
 await temp(1, 20); await temp(2, 20);
 
 // --- the valve out of reach, refusing, and slow ---
-await fake(1, { there: false, forget: true });
 await call('climate', 'set_temperature', { entity_id: R, temperature: 23 });
+await sleep(1500);
+await noTimer();
+await fake(1, { there: false, forget: true });
+await until('valve out of reach: the room is unavailable too', async () => (await room()).state === 'unavailable', 2);
 await sleep(1000);
-a = await room();
-ok(a.state === 'heat' && a.attributes.temperature === 23 && a.attributes.valves_offline.length === 1, 'valve out of reach: the room still takes its new target');
-ok((await valve()).attributes.got === undefined || (await valve()).attributes.got.length === 0, 'and nothing is sent');
 await fake(1, { there: true, turn: 8 });
-await until('back: put right, not taken for the dial', async () => (await valve()).attributes.temperature === 25 && (await room()).attributes.temperature === 23, 14);
+await until('back: so is the room, as it was', async () => (await room()).state === 'heat' && (await room()).attributes.temperature === 23, 2);
+await until('back: put right, not taken for the dial', async () => (await valve()).attributes.temperature === 25 && (await room()).attributes.temperature === 23, 45);
 await fake(1, { refuse: true, forget: true });
 await call('climate', 'set_temperature', { entity_id: R, temperature: 20.5 });
 await sleep(3000);
@@ -225,7 +227,7 @@ await call('climate', 'set_temperature', { entity_id: R, temperature: 19 });
 await until('a slow valve ends at the last target', async () => (await valve()).attributes.temperature <= 19 && (await room()).attributes.temperature === 19, 30);
 await fake(1, { delay: 0 });
 
-// --- no sensors: the thermostat's own reading; and two valves ---
+// --- two valves, and no sensors: the thermostat's own reading ---
 r = await form({ ...base, name: 'Fake floor thermostat', valves: ['climate.fake_2'], sensors: [], windows: [] });
 ok(r.type === 'create_entry', 'a thermostat with no sensors');
 const F = 'climate.fake_floor_thermostat';
@@ -245,6 +247,7 @@ await until('and the other valve', async () => (await valve(4)).attributes.tempe
 
 // --- leave the first room paused at 21.5, for after-restart ---
 await call('climate', 'set_temperature', { entity_id: R, temperature: 21.5, hvac_mode: 'heat' });
+await temp(1, 20.5); await temp(2, 20.5);
 await win('on');
 await until('paused, ready for the restart test', async () => (await room()).attributes.window_open === true, 20);
 c.close();

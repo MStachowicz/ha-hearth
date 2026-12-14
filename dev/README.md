@@ -42,6 +42,7 @@ node test-nonadmin.mjs           # a normal (non-admin) user can read, log and s
 node test-thermostat.mjs         # the thermostats, with fake valves (about 4 minutes; needs the lines below)
 docker compose restart
 node test-thermostat.mjs after-restart
+node test-swap.mjs               # handing a thermostat's name to another one, keeping its history
 node seed.mjs                    # sample chores and entries, and a "Hearth test" dashboard
 docker compose stop              # when done
 ```

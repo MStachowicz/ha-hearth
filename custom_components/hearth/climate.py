@@ -10,12 +10,12 @@ import asyncio
 from collections.abc import Mapping
 from datetime import datetime, timedelta
 import logging
+import time
 from typing import Any
 
 from homeassistant.components.climate import (
     ATTR_CURRENT_HUMIDITY,
     ATTR_CURRENT_TEMPERATURE,
-    ATTR_HVAC_ACTION,
     ATTR_HVAC_MODE,
     ATTR_MAX_TEMP,
     ATTR_MIN_TEMP,
@@ -59,7 +59,20 @@ from .const import (
     MIN_TEMP,
     SUBENTRY_THERMOSTAT,
 )
-from .heating import HEAT, OFF, Command, RoomReading, Valve, ValveLink, WindowPause, average, needs_heat, number, valve_target
+from .heating import (
+    HEAT,
+    HOLD_READING,
+    OFF,
+    Command,
+    RoomReading,
+    Valve,
+    ValveLink,
+    WindowPause,
+    average,
+    needs_heat,
+    number,
+    valve_target,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -134,7 +147,8 @@ class RoomThermostat(ClimateEntity, RestoreEntity):
 
     async def async_added_to_hass(self) -> None:
         await super().async_added_to_hass()
-        if (extra := await self.async_get_last_extra_data()) is not None:
+        # Only when starting: a change of entity ID also comes through here, with everything still in place.
+        if self._mode is None and (extra := await self.async_get_last_extra_data()) is not None:
             self._restore(extra.as_dict())
         self.async_on_remove(
             async_track_state_change_event(self.hass, self._valves, self._valve_changed)
@@ -151,6 +165,10 @@ class RoomThermostat(ClimateEntity, RestoreEntity):
             self._target = self._tidy(target)
         # Still paused, if the window is still open: a restart mustn't start the wait again.
         self._pause.paused = saved.get("paused") is True
+        # The sensors take a minute to appear after a restart. Until then, go by the last reading if it's recent.
+        read_at = number(saved.get("room_at"))
+        if read_at is not None and 0 <= time.time() - read_at <= HOLD_READING:
+            self._room.update([number(saved.get("room"))], self.hass.loop.time())
         for valve, target in (saved.get("heat_targets") or {}).items():
             if valve in self._links:
                 self._links[valve].heat_target = number(target)
@@ -162,11 +180,33 @@ class RoomThermostat(ClimateEntity, RestoreEntity):
                 "mode": self._mode,
                 "target": self._target,
                 "paused": self._pause.paused,
+                "room": self._room.value,
+                "room_at": time.time(),
                 "heat_targets": {valve: link.heat_target for valve, link in self._links.items()},
             }
         )
 
     # --- what it shows ---
+
+    @property
+    def available(self) -> bool:
+        """Out of reach when all its valves are, as nothing it's asked would happen."""
+        return any(_there(self.hass.states.get(v)) for v in self._valves)
+
+    @property
+    def hvac_action(self) -> HVACAction | None:
+        if self._mode is None:
+            return None
+        if self._mode == OFF:
+            return HVACAction.OFF
+        if self._pause.paused:
+            return HVACAction.IDLE
+        if self._sensors and self._room.value is not None:
+            heating = self._needs_heat
+        else:
+            reading = self.native_current_temperature
+            heating = reading is not None and reading < self._target
+        return HVACAction.HEATING if heating else HVACAction.IDLE
 
     @property
     def hvac_mode(self) -> HVACMode | None:
@@ -191,21 +231,6 @@ class RoomThermostat(ClimateEntity, RestoreEntity):
             states = (self.hass.states.get(v) for v in self._valves)
             value = average(number(s.attributes.get(ATTR_CURRENT_HUMIDITY)) for s in states if s)
         return None if value is None else round(value, 1)
-
-    @property
-    def hvac_action(self) -> HVACAction | None:
-        if self._mode is None:
-            return None
-        if self._mode == OFF:
-            return HVACAction.OFF
-        if self._pause.paused:
-            return HVACAction.IDLE
-        there = [s for v in self._valves if _there(s := self.hass.states.get(v))]
-        if self._sensors and self._room.value is not None:
-            heating = self._needs_heat and bool(there)
-        else:
-            heating = any(s.attributes.get(ATTR_HVAC_ACTION) == HVACAction.HEATING for s in there)
-        return HVACAction.HEATING if heating else HVACAction.IDLE
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:

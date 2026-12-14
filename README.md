@@ -28,7 +28,7 @@ A thermostat for a room whose radiator valves (or wall thermostat) are already i
 - **Easing off:** a valve is opened wide while the room is well short of its target, and less and less as it gets close.
 - **Windows:** the heating pauses once a window has been open for the time you set, and starts again once it's shut. The room keeps its target meanwhile.
 - **Turning the dial** on the valve changes the room's target, and switching the valve off or on does the same to the room. The change has no parent context, so automations can tell it from one made by another automation.
-- **If the valve is out of reach**, the thermostat still takes new targets and sends them once it's back.
+- **If the valve is out of reach**, the thermostat is unavailable too. Once it's back, the valve is set to what it should be.
 - **Control the heating** off: it only watches. Its `valve_settings` attribute shows what it would set, which is a way to try it next to whatever controls the valve now.
 
 Attributes: `window_open`, `heating_blocked_by`, `controlling`, `valve_settings`, `valves_offline`, `sensors_offline`.
