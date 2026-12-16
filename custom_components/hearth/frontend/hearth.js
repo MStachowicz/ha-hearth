@@ -32,7 +32,7 @@
  * Plain JavaScript, no build step.
  */
 
-const HC_VERSION = '0.22.1';
+const HC_VERSION = '0.22.2';
 
 const DAYS = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday', 'sunday'];
 const SHORT = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -1526,6 +1526,7 @@ class HeatingHistoryDialog extends HTMLElement {
     this._day = 0;
     this._hover = null;
     this.attachShadow({ mode: 'open' });
+    holdPage(this);
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}</style>
       <div class="scrim"></div>
       <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(title)}: temperature and heating history">
@@ -1861,12 +1862,25 @@ function openHistory(hass, cfg, title) {
   document.createElement('heating-history-dialog').show(hass, src, title);
 }
 
+// While a sheet is open, a finger dragged on it never scrolls the page behind. It can still scroll
+// the sheet itself when the sheet is taller than the screen.
+function holdPage(host) {
+  host.addEventListener(
+    'touchmove',
+    (e) => {
+      const sheet = host.shadowRoot && host.shadowRoot.querySelector('.sheet');
+      if (!sheet || !e.composedPath().includes(sheet) || sheet.scrollHeight <= sheet.clientHeight + 1) e.preventDefault();
+    },
+    { passive: false }
+  );
+}
+
 const GRAPH_CSS = `
   :host { position: fixed; inset: 0; z-index: 1000; font-family: var(--ha-font-family-body, var(--mdc-typography-font-family, Roboto, sans-serif)); color: var(--primary-text-color); }
-  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,0.45); animation: fade .15s ease-out; }
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,0.45); animation: fade .15s ease-out; touch-action: none; }
   .sheet {
     position: absolute; left: 50%; bottom: 0; transform: translateX(-50%);
-    width: min(600px, 100%); box-sizing: border-box; max-height: 100%; overflow-y: auto;
+    width: min(600px, 100%); box-sizing: border-box; max-height: 100%; overflow-y: auto; overscroll-behavior: contain;
     background: var(--ha-card-background, var(--card-background-color, #fff));
     border-radius: 20px 20px 0 0; padding: 14px 16px calc(16px + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 -4px 24px rgba(0,0,0,0.25); animation: rise .2s ease-out;
@@ -1899,7 +1913,7 @@ const GRAPH_CSS = `
   .wxi { position: absolute; top: 0; transform: translateX(-50%); display: flex; flex-direction: column; align-items: center; font-size: 13px; color: var(--secondary-text-color); }
   .wxi ha-icon { --mdc-icon-size: 24px; height: 24px; }
   .plot { position: relative; min-height: ${GRAPH_H}px; margin: 0 -16px; }
-  .plot svg { display: block; touch-action: pan-y; user-select: none; -webkit-user-select: none; cursor: crosshair; }
+  .plot svg { display: block; touch-action: none; user-select: none; -webkit-user-select: none; cursor: crosshair; }
   .msg { height: ${GRAPH_H}px; display: flex; align-items: center; justify-content: center; text-align: center; padding: 0 24px; font-size: 14px; }
   .area { fill: color-mix(in srgb, var(--primary-text-color) 6%, transparent); }
   .heat rect { fill: var(--hc-heat); }
@@ -3357,6 +3371,7 @@ class FloorPlanRoomDialog extends HTMLElement {
     this._card = card;
     this._room = room;
     this.attachShadow({ mode: 'open' });
+    holdPage(this);
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}${FP_SHEET_CSS}</style>
       <div class="scrim"></div>
       <div class="sheet" role="dialog" aria-modal="true" aria-label="${esc(room.name)}">
@@ -3661,10 +3676,28 @@ class FloorPlanRoomDialog extends HTMLElement {
         p.dp !== null && Number.isFinite(p.dp) ? ` · dew point <b>${f1(p.dp)}°</b>` : ''
       }${p.rh !== null && Number.isFinite(p.rh) ? ` · ${Math.round(p.rh)}%` : ''}${heat ? ' · <span class="hh">heating</span>' : ''}`;
     };
-    svg.addEventListener('pointerdown', at);
+    // After a finger lifts, its reading stays for 1.6 s; touching the graph again cancels that.
+    let fade = null;
+    const stopFade = () => {
+      clearTimeout(fade);
+      fade = null;
+    };
+    svg.addEventListener('pointerdown', (e) => {
+      stopFade();
+      at(e);
+    });
     svg.addEventListener('pointermove', (e) => (e.pointerType === 'mouse' || e.buttons) && at(e));
-    svg.addEventListener('pointerleave', idle);
-    svg.addEventListener('pointerup', (e) => e.pointerType !== 'mouse' && setTimeout(() => svg.isConnected && idle(), 1600));
+    // A finger that slides off the graph keeps its cursor until it lifts; a mouse clears it on leaving.
+    svg.addEventListener('pointerleave', (e) => e.pointerType === 'mouse' && idle());
+    svg.addEventListener('pointerup', (e) => {
+      if (e.pointerType === 'mouse') return;
+      stopFade();
+      fade = setTimeout(() => svg.isConnected && idle(), 1600);
+    });
+    svg.addEventListener('pointercancel', () => {
+      stopFade();
+      idle();
+    });
   }
 }
 
@@ -3691,7 +3724,7 @@ const FP_SHEET_CSS = `
   .ro { font-size: 13px; min-height: 20px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .ro b { font-weight: 500; color: var(--primary-text-color); }
   .ro .hh { color: var(--hc-heat); }
-  .fig { position: relative; height: 190px; margin-top: 2px; touch-action: pan-y; }
+  .fig { position: relative; height: 190px; margin-top: 2px; touch-action: none; }
   .fig svg { position: absolute; inset: 0; display: block; user-select: none; -webkit-user-select: none; cursor: crosshair; }
   .fig text { font-size: 11.5px; fill: var(--secondary-text-color); }
   .fig .msg { height: 100%; display: flex; align-items: center; justify-content: center; text-align: center; font-size: 14px; }
@@ -4204,6 +4237,7 @@ class OpeningsDialog extends HTMLElement {
     const plural = (cfg.name || 'Windows').toLowerCase();
     this._words = [plural.replace(/s$/, ''), plural];
     this.attachShadow({ mode: 'open' });
+    holdPage(this);
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}${OPEN_CSS}</style>
       <div class="scrim"></div>
       <div class="sheet" role="dialog" aria-modal="true" style="--oc:${cssColor(cfg.color)}">
@@ -6997,6 +7031,7 @@ class ChoresDialog extends HTMLElement {
     this._phase = 'ask';
     this._edits = {};
     this.attachShadow({ mode: 'open' });
+    holdPage(this);
     this.shadowRoot.innerHTML = `<style>${BASE_CSS}${GRAPH_CSS}${CH_CSS}.sheet{gap:14px}.body{display:flex;flex-direction:column;gap:14px}</style>
       <div class="scrim"></div>
       <div class="sheet" role="dialog" aria-modal="true">

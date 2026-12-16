@@ -12,6 +12,15 @@ node dev/fake-ha/serve.js        # then open http://127.0.0.1:8765/
 
 Main / All / History switch pages, and Switch user changes between Michal and Darya. Actions the card calls are printed in the browser console. Add `?set=house` for the house's 30 real chores instead of the short sample.
 
+## Finger drags on the graph sheets
+
+```sh
+node dev/fake-ha/serve.js        # in another window
+node dev/test-touch.mjs          # optionally a count of random drags per graph (default 40)
+```
+
+Drives Edge (or Chrome, with `BROWSER_CHANNEL=chrome`) at phone size with real touch input, through `playwright-core` (install it anywhere and point `PLAYWRIGHT_CORE` at its folder if it isn't installed here). On the fake floor plan page it opens a room's sheet and its "Last 10 days" sheet and drags a finger around each graph in many random paths: the page behind must never scroll, the browser must never take the drag over, and the cursor must stay until the finger lifts. It also checks that a sheet taller than the screen still scrolls itself.
+
 ## The search (no browser)
 
 ```sh
